@@ -1029,7 +1029,13 @@ lint-mise:
         echo "lint-mise: a plain mise install rewrote the lock; installs must leave it unchanged" >&2
         exit 1
     fi
-    pin=$(sed -n 's/^python = "\(.*\)"$/\1/p' "$config")
+    # The TOML-aware pin reader, so any valid spelling of the pin is honoured.
+    pin_entry=$({{ python }} {{ quote(dotfiles_dir / "tests/mise_python_pin.py") }} "$config" {{ quote(dotfiles_dir / "config/mise/mise.lock") }})
+    pin=${pin_entry%%$'\n'*}
+    if [[ -z "$pin" ]]; then
+        echo "lint-mise: could not read the python pin from $config" >&2
+        exit 1
+    fi
     mkdir "$work/project"
     printf '[tools]\npython = "%s"\n' "$pin" > "$work/project/mise.toml"
     if ! (cd "$work/project" && MISE_TRUSTED_CONFIG_PATHS="$work/project" in_copy which python) >/dev/null; then

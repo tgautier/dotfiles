@@ -24,7 +24,7 @@ RUN apt-get update \
 # The harness and the recipes it runs need the pinned Python, not Ubuntu's.
 RUN set -eux; \
     if [ "$TARGETARCH" != amd64 ]; then \
-        echo "config/mise/mise.lock pins Python for linux-x64 only; build for linux/amd64" >&2; \
+        echo "this image installs the linux-x64 Python from config/mise/mise.lock; build for linux/amd64" >&2; \
         exit 64; \
     fi; \
     test -n "$PYTHON_VERSION"; \

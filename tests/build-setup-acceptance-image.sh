@@ -7,7 +7,7 @@ set -euo pipefail
 # config/mise/mise.lock in REV records for linux-x64 and checked against its
 # SHA-256. REV is the commit or tree the caller archives into the container,
 # so the image's Python is the one that revision pins, whatever the working
-# tree holds. The lock records no other Linux platform, so the image is built
+# tree holds. The image installs only that linux-x64 entry, so it is built
 # for linux/amd64; callers run it with the same --platform.
 #
 # Usage: build-setup-acceptance-image.sh IMAGE_NAME REV

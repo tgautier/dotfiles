@@ -1,4 +1,7 @@
 [settings]
+# The platforms config/mise/mise.lock covers. linux-arm64 serves Linux
+# containers on Apple Silicon, where test-mise-linux runs natively.
+lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 not_found_auto_install = true
 trusted_config_paths = ["~/Workspace/tgautier"]
 
@@ -6,7 +9,7 @@ trusted_config_paths = ["~/Workspace/tgautier"]
 # Runtimes and every cross-platform CLI tool. On Linux and WSL this is the
 # only CLI layer: apt owns the system layer, and Homebrew is macOS-only.
 # config/mise/mise.lock pins each version's download URL and checksum for
-# linux-x64 and macos-arm64; `just setup` installs with --locked, and
+# every platform in lockfile_platforms; `just setup` installs with --locked, and
 # `just update` refreshes the lock after bumping pins.
 act = "0.2.99"
 argocd = "3.6.6"

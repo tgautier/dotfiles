@@ -1259,10 +1259,10 @@ update-mise:
     (cd / && MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock
 
-# Refresh this checkout's config/mise/mise.lock for every pinned tool on
-# linux-x64 and macos-arm64, without changing any pin, then prove that a second
-# pass would change nothing. Run it after editing a pin by hand and commit both
-# files together. It runs from / so a project's own mise config cannot add
+# Refresh this checkout's config/mise/mise.lock for every pinned tool on the
+# platforms lockfile_platforms names in config/mise/config.toml, without
+# changing any pin, then prove that a second pass would change nothing. Run it
+# after editing a pin by hand and commit both files together. It runs from / so a project's own mise config cannot add
 # tools to the global lock, and names this checkout's config so a linked
 # worktree locks its own pins rather than the deployed checkout's.
 mise-lock:

@@ -390,7 +390,7 @@ just test-setup-acceptance-linux            # public-only
 just test-setup-acceptance-linux-private    # with private companion
 ```
 
-Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, Python 3, and zsh. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Docker is the only host dependency.
+Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, zsh, and the Python that `config/mise/config.toml` pins, downloaded from the URL `config/mise/mise.lock` records and checked against its SHA-256. The lock records that Python for linux-x64 only, so the image is built and run for linux/amd64, under emulation on an arm64 host. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Docker is the only host dependency.
 
 ### Evidence boundaries
 
@@ -466,7 +466,7 @@ Individual targets:
 | Target | Description |
 | --- | --- |
 | `just lint-shell` | ShellCheck on scripts, tests, and zsh |
-| `just lint-python` | Check that every tracked Python file is listed, compiles with warnings as errors, is Ruff-formatted, and passes Ruff lint and ty |
+| `just lint-python` | Check that every tracked Python file is listed, that Ruff and ty target the pinned Python, and that each file compiles with warnings as errors, is Ruff-formatted, and passes Ruff lint and ty for both Linux and macOS |
 | `just lint-markdown` | markdownlint-cli2 |
 | `just lint-changelog` | Reject duplicate subheadings within any CHANGELOG date section |
 | `just lint-brewfile` | Ruby syntax check on Brewfiles |
@@ -479,6 +479,7 @@ Individual targets:
 | `just test-setup-acceptance-manifest` | Fixture-test how setup acceptance reads the private dedicated-target manifest |
 | `just test-brew-lagging-casks` | Fixture-test the lagging-cask report and its upgrade prompt |
 | `just test-repo-backup` | Fixture-test the repository backup against a local remote and a fake `gh` |
+| `just test-python-floor` | Fixture-test the check that Ruff and ty target the pinned Python |
 | `just test-chezmoi-canary` | Run public parity plus optional private ownership and source canaries in isolation |
 | `just test-local-gate` | Fixture-test identity, signature-header ancestry, history shared with the remote's `main`, and exact-tip evidence |
 | `just test-adopt-new-history` | Fixture-test that `just adopt-new-history` refuses unsafe states and removes the replaced history |

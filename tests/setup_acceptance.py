@@ -143,6 +143,9 @@ def write_fake_tools(fake_bin: Path, log_path: Path) -> None:
             from pathlib import Path
             import sys
 
+            # The recipes resolve the pinned interpreter with `mise which
+            # python3`; this harness already runs on it.
+            PINNED_PYTHON = @PINNED_PYTHON@
             command = Path(sys.argv[0]).name
             with Path(os.environ["SETUP_ACCEPTANCE_TOOL_LOG"]).open(
                 "a", encoding="utf-8"
@@ -157,9 +160,11 @@ def write_fake_tools(fake_bin: Path, log_path: Path) -> None:
             if command == "curl":
                 print("unexpected network installer", file=sys.stderr)
                 raise SystemExit(97)
+            if command == "mise" and sys.argv[1:] == ["which", "python3"]:
+                print(PINNED_PYTHON)
             raise SystemExit(0)
             """
-        ),
+        ).replace("@PINNED_PYTHON@", repr(sys.executable)),
         encoding="utf-8",
     )
     dispatcher.chmod(0o755)
@@ -448,7 +453,13 @@ def verify_provisioning_calls(log_path: Path, public: Path, *, runs: int) -> Non
         expected_brew = None
     if by_command.get("brew") != expected_brew:
         raise AcceptanceError("setup did not invoke the expected Brewfile install")
-    expected_mise = [["install", "--locked"], ["env", "-s", "bash"]] * runs
+    # `just link` runs bin/chezmoi-cutover through `_python`, which asks mise
+    # for the pinned interpreter after the install.
+    expected_mise = [
+        ["install", "--locked"],
+        ["env", "-s", "bash"],
+        ["which", "python3"],
+    ] * runs
     if by_command.get("mise") != expected_mise:
         raise AcceptanceError("setup did not invoke the expected locked mise install")
     if by_command.get("roborev") != [["install-hook"]] * runs:

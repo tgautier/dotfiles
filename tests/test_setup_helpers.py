@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -695,7 +696,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.configs.touch()
         stubs = {
             # The dry run answers with FAKE_PENDING; FAKE_LOCK_STATUS fails the
-            # writing pass. Each call also records its working directory and
+            # writing pass; `which python3` answers with FAKE_PYTHON. Each call also records its working directory and
             # the config mise was given.
             "mise": textwrap.dedent(
                 """\
@@ -703,6 +704,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
                 printf '%s %s\\n' "$PWD" "${MISE_GLOBAL_CONFIG_FILE-unset}" >> "$FAKE_CONFIGS"
                 case "$*" in
                     *--dry-run*) printf '%s\\n' "$FAKE_PENDING" ;;
+                    "which python3") printf '%s\\n' "$FAKE_PYTHON" ;;
                     *) exit "$FAKE_LOCK_STATUS" ;;
                 esac
                 """
@@ -727,6 +729,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
                 "MISE_GLOBAL_CONFIG_FILE": str(root / "deployed-config.toml"),
                 "FAKE_PENDING": "[]",
                 "FAKE_LOCK_STATUS": "0",
+                "FAKE_PYTHON": sys.executable,
             }
         )
 
@@ -826,11 +829,29 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.assertEqual(
             self.calls_made(),
             [
+                "mise which python3",
+                "mise which python3",
                 f"ruff format --check {listed}",
                 f"ruff check {listed}",
-                f"ty check {listed}",
+                f"ty check --python-platform linux {listed}",
+                f"ty check --python-platform darwin {listed}",
             ],
         )
+        # Both lookups read the tracked config from /, not the deployed one.
+        tracked = REPOSITORY / "config/mise/config.toml"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines(),
+            [f"/ {tracked}"] * 2,
+        )
+
+    def test_lint_python_stops_when_the_pinned_python_is_missing(self) -> None:
+        self.environment["FAKE_PYTHON"] = ""
+
+        completed = self.run_just("lint-python")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("is not installed; run 'just setup'", completed.stderr)
+        self.assertEqual(self.calls_made(), ["mise which python3"])
 
     def test_lint_python_fails_when_a_tracked_script_is_not_listed(self) -> None:
         # bin/chezmoi-cutover has no .py suffix, so only its shebang marks it.

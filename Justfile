@@ -2,8 +2,14 @@
 # doesn't understand when linting with --shell=bash)
 zsh_excludes := "SC1036,SC1087,SC1090,SC2128,SC2145,SC2154,SC2155,SC2168,SC2179,SC2206,SC2211,SC2296"
 
+# Every recipe runs this repository's Python through `_python`, which execs the
+# interpreter config/mise/config.toml pins. A bare `python3` would run whichever
+# one comes first on PATH: mise's, Homebrew's, or the system's, which on macOS
+# lacks os.waitid before Python 3.13.
+python := quote(just_executable()) + " --justfile " + quote(justfile()) + " _python"
+
 # Run all CI checks
-ci: lint-shell lint-python lint-markdown lint-changelog lint-brewfile lint-mise lint-mise-config-hygiene lint-just lint-cleanup-symlinks test-private-chezmoi-bridge test-chezmoi-operator test-setup-helpers test-setup-acceptance-manifest test-brew-lagging-casks test-repo-backup test-chezmoi-canary test-local-gate test-adopt-new-history test-op-wsl test-winget-import test-mise-linux-if-changed test-zsh-linux-if-changed
+ci: lint-shell lint-python lint-markdown lint-changelog lint-brewfile lint-mise lint-mise-config-hygiene lint-just lint-cleanup-symlinks test-private-chezmoi-bridge test-chezmoi-operator test-setup-helpers test-setup-acceptance-manifest test-brew-lagging-casks test-repo-backup test-python-floor test-chezmoi-canary test-local-gate test-adopt-new-history test-op-wsl test-winget-import test-mise-linux-if-changed test-zsh-linux-if-changed
 
 [doc("Run the complete local gate and attest the exact clean HEAD")]
 ci-attest:
@@ -33,7 +39,7 @@ test-adopt-new-history:
 # line is a python shebang. lint-python fails when the list and the tracked
 # files differ, so a new script cannot skip the checks. ruff and ty are pinned
 # in config/mise/config.toml and configured by ruff.toml and ty.toml.
-python_files := "bin/brew-lagging-casks bin/chezmoi-cutover bin/repo-backup tests/private_chezmoi_bridge.py tests/setup_acceptance.py tests/test_brew_lagging_casks.py tests/test_chezmoi_cutover.py tests/test_private_chezmoi_bridge.py tests/test_repo_backup.py tests/test_setup_acceptance.py tests/test_setup_helpers.py"
+python_files := "bin/brew-lagging-casks bin/chezmoi-cutover bin/repo-backup tests/check_python_floor.py tests/private_chezmoi_bridge.py tests/setup_acceptance.py tests/test_brew_lagging_casks.py tests/test_check_python_floor.py tests/test_chezmoi_cutover.py tests/test_private_chezmoi_bridge.py tests/test_repo_backup.py tests/test_setup_acceptance.py tests/test_setup_helpers.py"
 
 [doc("Check tracked Python compiles with warnings as errors, is Ruff-formatted, and passes Ruff lint and ty")]
 lint-python:
@@ -59,42 +65,54 @@ lint-python:
         diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2
         exit 1
     fi
-    PYTHONWARNINGS=error python3 -c 'import sys; from pathlib import Path; [compile(Path(path).read_text(encoding="utf-8"), path, "exec") for path in sys.argv[1:]]' "${files[@]}"
+    # Ruff and ty must check against the Python the recipes run. When
+    # `just update` bumps the pin, this fails until both follow it.
+    {{ python }} -I tests/check_python_floor.py config/mise/config.toml ruff.toml ty.toml
+    PYTHONWARNINGS=error {{ python }} -c 'import sys; from pathlib import Path; [compile(Path(path).read_text(encoding="utf-8"), path, "exec") for path in sys.argv[1:]]' "${files[@]}"
     ruff format --check "${files[@]}"
     ruff check "${files[@]}"
-    ty check "${files[@]}"
+    # ty checks only the host's platform unless told otherwise, and
+    # `--python-platform all` treats a name that exists on any platform as
+    # present everywhere, so each supported platform gets its own pass.
+    for platform in linux darwin; do
+        ty check --python-platform "$platform" "${files[@]}"
+    done
 
 [doc("Fixture-test bounded, output-withholding private chezmoi orchestration")]
 test-private-chezmoi-bridge:
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_private_chezmoi_bridge.py' -v
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} -m unittest discover -s tests -p 'test_private_chezmoi_bridge.py' -v
 
 [doc("Fixture-test guarded public/private chezmoi operation and recovery")]
 test-chezmoi-operator:
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_chezmoi_cutover.py' -v
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} -m unittest discover -s tests -p 'test_chezmoi_cutover.py' -v
 
 [doc("Run setup twice from a fresh public checkout into an isolated HOME")]
 test-setup-acceptance:
-    PYTHONDONTWRITEBYTECODE=1 python3 tests/setup_acceptance.py
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} tests/setup_acceptance.py
 
 [doc("Run fresh setup acceptance with and without the private companion")]
 test-setup-acceptance-private:
-    PYTHONDONTWRITEBYTECODE=1 python3 tests/setup_acceptance.py --private-source {{quote(private_dir)}}
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} tests/setup_acceptance.py --private-source {{quote(private_dir)}}
 
 [doc("Fixture-test how setup acceptance reads the private dedicated-target manifest")]
 test-setup-acceptance-manifest:
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_setup_acceptance.py' -v
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} -m unittest discover -s tests -p 'test_setup_acceptance.py' -v
 
 [doc("Fixture-test setup-owned helper recipes")]
 test-setup-helpers:
-    JUST={{ quote(just_executable()) }} PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_setup_helpers.py' -v
+    JUST={{ quote(just_executable()) }} PYTHONDONTWRITEBYTECODE=1 {{ python }} -m unittest discover -s tests -p 'test_setup_helpers.py' -v
 
 [doc("Fixture-test the read-only report of auto-updating casks behind the tap")]
 test-brew-lagging-casks:
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_brew_lagging_casks.py' -v
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} -m unittest discover -s tests -p 'test_brew_lagging_casks.py' -v
 
 [doc("Fixture-test the repository backup against a local remote and a fake gh")]
 test-repo-backup:
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_repo_backup.py' -v
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} -m unittest discover -s tests -p 'test_repo_backup.py' -v
+
+[doc("Fixture-test the check that Ruff and ty target the pinned Python")]
+test-python-floor:
+    PYTHONDONTWRITEBYTECODE=1 {{ python }} -m unittest discover -s tests -p 'test_check_python_floor.py' -v
 
 # Writes a new dated folder under DOTFILES_BACKUP_DIR (default ~/Backups/dotfiles)
 # and refuses a destination inside this checkout, the configured public checkout,
@@ -106,19 +124,19 @@ test-repo-backup:
 # changing the repository: an edit during the export can leave two lists apart.
 [doc("Back up this repository's Git data and GitHub tracker to a new private folder")]
 repo-backup:
-    python3 bin/repo-backup --dest-root "${DOTFILES_BACKUP_DIR:-$HOME/Backups/dotfiles}" --exclude {{ quote(dotfiles_dir) }} --exclude {{ quote(public_dir) }} --exclude {{ quote(private_dir) }}
+    {{ python }} bin/repo-backup --dest-root "${DOTFILES_BACKUP_DIR:-$HOME/Backups/dotfiles}" --exclude {{ quote(dotfiles_dir) }} --exclude {{ quote(public_dir) }} --exclude {{ quote(private_dir) }}
 
 [doc("Show how managed public and private targets differ from their source state")]
 chezmoi-status:
-    python3 bin/chezmoi-cutover status --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
+    {{ python }} bin/chezmoi-cutover status --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
 
 [doc("Print the public and private target-state diff without applying it")]
 chezmoi-diff:
-    python3 bin/chezmoi-cutover diff --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
+    {{ python }} bin/chezmoi-cutover diff --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
 
 [doc("Preview the public and private apply without changing managed targets")]
 chezmoi-apply-dry-run:
-    python3 bin/chezmoi-cutover dry-run --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
+    {{ python }} bin/chezmoi-cutover dry-run --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
 
 [doc("Render the chezmoi canary in an isolated HOME and verify source equivalence plus idempotence")]
 test-chezmoi-canary:
@@ -649,7 +667,7 @@ _roborev-install-hook repo=justfile_directory():
 # --list` would otherwise show only the last line of this comment.
 [doc("Refresh dotfiles through their manifest-declared owners")]
 link:
-    python3 bin/chezmoi-cutover link --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
+    {{ python }} bin/chezmoi-cutover link --public-dir {{quote(public_dir)}} --private-dir {{quote(private_dir)}}
 
 # Ensure a valid Brewfile profile marker exists (macOS only; Linux and WSL
 # have no Homebrew); prompt on first interactive setup (default: work). A
@@ -693,7 +711,7 @@ _ensure-profile:
 [doc("Lint shell scripts with ShellCheck")]
 lint-shell:
     shellcheck --severity=warning bin/op-ssh-sign bin/wsl/op bin/bootstrap-ubuntu
-    shellcheck --severity=warning tests/check-chezmoi-targets tests/test-chezmoi-canary tests/test-local-gate tests/test-adopt-new-history tests/test-op-wsl tests/run-linux-acceptance.sh tests/run-mise-linux.sh tests/run-zsh-linux.sh
+    shellcheck --severity=warning tests/check-chezmoi-targets tests/test-chezmoi-canary tests/test-local-gate tests/test-adopt-new-history tests/test-op-wsl tests/run-linux-acceptance.sh tests/build-setup-acceptance-image.sh tests/run-mise-linux.sh tests/run-zsh-linux.sh
     shellcheck --severity=warning .githooks/pre-commit .githooks/pre-push .githooks/ci-attest .githooks/ci-publish .githooks/adopt-new-history .githooks/lib/*.sh
     shellcheck --severity=warning --shell=bash --exclude={{zsh_excludes}} zshenv zprofile zshrc zsh/zaliases zsh/zcompletion zsh/functions/*
 
@@ -1185,7 +1203,7 @@ update-brew:
 # [doc] attribute carries the summary for `just --list`.
 [doc("List auto-updating apps behind the Homebrew tap and offer to upgrade them")]
 update-lagging-casks:
-    python3 bin/brew-lagging-casks --offer-upgrade
+    {{ python }} bin/brew-lagging-casks --offer-upgrade
 
 # Install any missing README step 3 packages, then upgrade apt packages, the
 # 1Password and Docker repos included (no-op off Linux). linux-apt-base runs
@@ -1269,6 +1287,25 @@ _mise-bin:
         echo "mise not found on PATH or at ~/.local/bin/mise; run 'just setup' to install it" >&2
         exit 1
     fi
+
+# Run the Python that config/mise/config.toml pins, with the arguments given.
+# mise reads the tracked config from /, as `just setup` does, so a project
+# config under the caller's directory cannot select another version. Fails
+# with a remedy when that version is not installed.
+[no-exit-message]
+[positional-arguments]
+[private]
+_python *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
+    tracked_config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
+    if ! interpreter=$(cd / && MISE_GLOBAL_CONFIG_FILE="$tracked_config" "$mise_bin" which python3) ||
+        [[ "$interpreter" != /* || ! -x "$interpreter" ]]; then
+        echo "_python: the Python pinned in $tracked_config is not installed; run 'just setup'" >&2
+        exit 1
+    fi
+    exec "$interpreter" "$@"
 
 # Update Rust toolchain
 update-rust:
@@ -1562,11 +1599,11 @@ cleanup-symlinks:
 
 [doc("Run setup acceptance in a Linux container (public-only)")]
 test-setup-acceptance-linux:
-    bash tests/run-linux-acceptance.sh
+    JUST={{ quote(just_executable()) }} bash tests/run-linux-acceptance.sh
 
 [doc("Run setup acceptance in a Linux container with private companion")]
 test-setup-acceptance-linux-private:
-    bash tests/run-linux-acceptance.sh {{quote(private_dir)}}
+    JUST={{ quote(just_executable()) }} bash tests/run-linux-acceptance.sh {{quote(private_dir)}}
 
 [doc("Install every pinned mise tool in a Linux container with only the README's apt prerequisites")]
 test-mise-linux:
@@ -1605,7 +1642,7 @@ test-mise-linux-if-changed:
 
 [doc("Deploy the shell files with just link in a Linux container and start zsh, failing on any startup error")]
 test-zsh-linux:
-    bash tests/run-zsh-linux.sh
+    JUST={{ quote(just_executable()) }} bash tests/run-zsh-linux.sh
 
 # Shell config is usually edited and tried on macOS, so this runs test-zsh-linux
 # whenever the branch changes a zsh startup file, its chezmoi entry, or the
@@ -1615,14 +1652,14 @@ test-zsh-linux:
 test-zsh-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
-    watched=(zshenv zprofile zshrc zlogin zsh home/dot_zshenv home/dot_zprofile home/dot_zshrc home/dot_zlogin home/dot_zsh tests/run-zsh-linux.sh tests/setup-acceptance.Dockerfile)
+    watched=(zshenv zprofile zshrc zlogin zsh home/dot_zshenv home/dot_zprofile home/dot_zshrc home/dot_zlogin home/dot_zsh tests/run-zsh-linux.sh tests/setup-acceptance.Dockerfile tests/build-setup-acceptance-image.sh)
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-zsh-linux: no merge base with origin/main; running the full test"
-        exec bash tests/run-zsh-linux.sh
+        JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh
     fi
     if git diff --quiet "$base" -- "${watched[@]}"; then
         echo "test-zsh-linux: skipped, no zsh startup file changed since ${base:0:12}"
         exit 0
     fi
     echo "test-zsh-linux: running because a zsh startup file changed since ${base:0:12}"
-    bash tests/run-zsh-linux.sh
+    JUST={{ quote(just_executable()) }} bash tests/run-zsh-linux.sh

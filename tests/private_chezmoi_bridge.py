@@ -385,7 +385,7 @@ def _isolated_environment(root: Path) -> dict[str, str]:
 def _stop_process_group(process: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError, PermissionError:
         # waitid(..., WNOWAIT) keeps an exited leader unreaped, so ESRCH here
         # or macOS EPERM for a zombie-only group cannot expose a recycled PGID.
         process.wait(timeout=CLEANUP_TIMEOUT_SECONDS)

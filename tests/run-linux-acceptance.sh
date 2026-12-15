@@ -2,9 +2,11 @@
 set -euo pipefail
 
 # Run the fresh-machine acceptance harness inside a Linux container.
-# The container image provides just, chezmoi, python3, and zsh.
-# Source trees are injected at runtime via git archive, never baked
-# into the image layer cache.
+# tests/build-setup-acceptance-image.sh builds the image: just, chezmoi, zsh,
+# and the Python that config/mise/config.toml pins, for linux/amd64. Source
+# trees are injected at runtime via git archive, never baked into the image
+# layer cache. JUST names the just binary the image build uses; the recipes
+# that run this script set it.
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 public_dir="$(cd "$script_dir/.." && pwd)"
@@ -22,11 +24,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker build \
-    --file "$script_dir/setup-acceptance.Dockerfile" \
-    --tag "$image_name" \
-    --quiet \
-    "$script_dir" >/dev/null
+bash "$script_dir/build-setup-acceptance-image.sh" "$image_name"
 
 git -C "$public_dir" archive --format=tar --output="$staging/public.tar" HEAD
 
@@ -35,6 +33,7 @@ run_container() {
     shift
 
     docker run --rm \
+        --platform linux/amd64 \
         --mount "type=tmpfs,destination=/home/acceptance" \
         --volume "$staging/public.tar:/tmp/public.tar:ro" \
         "$@" \

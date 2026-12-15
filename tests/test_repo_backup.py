@@ -20,14 +20,16 @@ from unittest import mock
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "bin/repo-backup"
 LOADER = importlib.machinery.SourceFileLoader("repo_backup_tests", str(SCRIPT_PATH))
-SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+# typeshed's LoaderProtocol still requires load_module, which Python 3.15
+# removed from SourceFileLoader; spec_from_loader itself never calls it.
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)  # ty: ignore[invalid-argument-type]
 if SPEC is None:
     raise RuntimeError("could not load repo-backup module")
 BACKUP = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = BACKUP
 LOADER.exec_module(BACKUP)
 
-NOW = datetime.datetime(2026, 12, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 12, 15, 12, 0, 0, tzinfo=datetime.UTC)
 FINAL_NAME = "demo-20261215T120000Z"
 REPO = "owner/demo"
 OWNER_JSON = ("--owner", "owner", "--format", "json")

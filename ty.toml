@@ -1,8 +1,10 @@
 # ty type-checks this repository's Python. `just lint-python` passes the
-# files explicitly. 3.9 is the oldest interpreter that runs them: a Mac's
-# system python3 without mise.
+# files explicitly and runs ty once per platform, Linux and macOS, because ty
+# otherwise checks only the host's platform. The recipes run the Python that
+# config/mise/config.toml pins, so python-version is that pin's major and
+# minor version, and `just lint-python` fails when the two differ.
 [environment]
-python-version = "3.9"
+python-version = "3.15"
 
 [rules]
 # Deprecations are findings to fix, not warnings to scroll past.

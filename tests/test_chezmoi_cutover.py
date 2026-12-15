@@ -19,7 +19,9 @@ from unittest import mock
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "bin/chezmoi-cutover"
 LOADER = importlib.machinery.SourceFileLoader("chezmoi_cutover_tests", str(SCRIPT_PATH))
-SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+# typeshed's LoaderProtocol still requires load_module, which Python 3.15
+# removed from SourceFileLoader; spec_from_loader itself never calls it.
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)  # ty: ignore[invalid-argument-type]
 if SPEC is None:
     raise RuntimeError("could not load chezmoi operator module")
 CUTOVER = importlib.util.module_from_spec(SPEC)

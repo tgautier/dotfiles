@@ -653,7 +653,7 @@ def write_backup(
 ) -> Path:
     name, ssh_url = resolve_repo(tools, repo)
     remote = remote or ssh_url
-    moment = now or datetime.datetime.now(datetime.timezone.utc)
+    moment = now or datetime.datetime.now(datetime.UTC)
     staging, final = make_staging(dest_root, name.split("/", 1)[1], moment, excluded)
     try:
         refs = backup_git(tools, remote, staging)

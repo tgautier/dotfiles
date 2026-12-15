@@ -76,16 +76,25 @@ print -rP -- "$PROMPT" >/dev/null
 print -r -- "probe: done"
 ZSH
 
-docker build \
-    --file "$script_dir/setup-acceptance.Dockerfile" \
-    --tag "$image_name" \
-    --quiet \
-    "$script_dir" >/dev/null
+# `just link` runs bin/chezmoi-cutover through `_python`, which asks mise for
+# the pinned interpreter. The image has that interpreter but no mise, so link
+# alone gets this stand-in, which answers only that question.
+mkdir "$staging/mise-stub"
+cat >"$staging/mise-stub/mise" <<'SH'
+#!/bin/sh
+[ "$*" = "which python3" ] || { echo "mise stand-in: unexpected call: $*" >&2; exit 1; }
+command -v python3
+SH
+chmod 0755 "$staging/mise-stub/mise"
+
+bash "$script_dir/build-setup-acceptance-image.sh" "$image_name"
 
 docker run --rm \
+    --platform linux/amd64 \
     --mount "type=tmpfs,destination=/home/acceptance" \
     --volume "$staging/public.tar:/tmp/public.tar:ro" \
     --volume "$staging/probe.zsh:/tmp/probe.zsh:ro" \
+    --volume "$staging/mise-stub:/opt/mise-stub:ro" \
     --env "DOTFILES_DIR=/srv/public" \
     --env "DOTFILES_PRIVATE_DIR=/srv/no-private-companion" \
     --env "GIT_CONFIG_GLOBAL=/dev/null" \
@@ -104,7 +113,7 @@ docker run --rm \
         git config user.email "acceptance@example.invalid"
         git add --all
         git -c commit.gpgsign=false commit --quiet -m fixture
-        if ! just link >/tmp/link.log 2>&1; then
+        if ! PATH="/opt/mise-stub:$PATH" just link >/tmp/link.log 2>&1; then
             cat /tmp/link.log >&2
             echo "run-zsh-linux: just link failed" >&2
             exit 1

@@ -2,7 +2,9 @@
 # passes the files explicitly, which is how the extensionless scripts in bin/
 # are checked; `include` keeps discovery away from Python examples in Markdown.
 required-version = "==0.17.7"
-target-version = "py39"
+# The Python that config/mise/config.toml pins; `just lint-python` fails when
+# the two differ.
+target-version = "py315"
 include = ["*.py"]
 
 [lint]

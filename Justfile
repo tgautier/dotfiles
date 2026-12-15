@@ -986,9 +986,24 @@ lint-brewfile:
         echo "Brewfile real overlay merge OK: $profile"
     done
 
-# Validate mise config
+# Validate mise config, and check that mise reads the tracked config as locked
+# to its lock for the global scope only: installs then never rewrite
+# config/mise/mise.lock. MISE_LOCKED and MISE_LOCKED_SCOPES are dropped so an
+# override in the caller's environment cannot hide a missing setting.
 lint-mise:
+    #!/usr/bin/env bash
+    set -euo pipefail
     mise config ls
+    mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
+    config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
+    read_setting() { (cd / && env -u MISE_LOCKED -u MISE_LOCKED_SCOPES MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" settings get "$1"); }
+    locked=$(read_setting locked)
+    scopes=$(read_setting locked_scopes)
+    if [[ "$locked" != true || "$scopes" != '["global"]' ]]; then
+        echo "lint-mise: $config must set locked = true and locked_scopes = [\"global\"]; mise reads locked=$locked locked_scopes=$scopes" >&2
+        exit 1
+    fi
+    echo "lint-mise: installs resolve from the lock and leave it unchanged"
 
 # Reject secret-shaped content in the mise config. This file is deployed as a
 # SYMLINK into this public checkout (see docs/chezmoi-targets.tsv), so mise
@@ -1241,9 +1256,12 @@ update-mas:
 # edit.
 # `--exclude` takes one tool per flag, spelled as its config key (the full
 # backend name for roborev); a bare `roborev`, a comma list, or a backend name
-# for a tool keyed by its short name is silently ignored. An upgrade records
-# only this machine's platform in config/mise/mise.lock, so `mise-lock` then
-# refreshes every platform the lockfile covers; commit both files together.
+# for a tool keyed by its short name is silently ignored. Both run with
+# MISE_LOCKED=0: under the config's locked mode, `outdated` and `upgrade` see
+# only the locked versions and report everything up to date. An upgrade
+# records only this machine's platform in config/mise/mise.lock, so
+# `mise-lock` then refreshes every platform the lockfile covers; commit both
+# files together.
 # Both act on this checkout's config/mise/config.toml from /, like `just
 # setup`: under $HOME mise would also load the deployed config as a project
 # config, so a linked worktree would bump against the deployed pins. The [doc]
@@ -1255,8 +1273,8 @@ update-mise:
     mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
     config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
     "$mise_bin" self-update --yes
-    (cd / && MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" outdated)
-    (cd / && MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
+    (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" outdated)
+    (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock
 
 # Refresh this checkout's config/mise/mise.lock for every pinned tool on the

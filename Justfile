@@ -1671,8 +1671,9 @@ test-zsh-linux-if-changed:
         JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh
     fi
     if git diff --quiet "$base" -- "${watched[@]}"; then
-        echo "test-zsh-linux: skipped, no zsh startup file changed since ${base:0:12}"
+        echo "test-zsh-linux: skipped, no zsh startup file, test file or Python pin changed since ${base:0:12}"
         exit 0
     fi
-    echo "test-zsh-linux: running because a zsh startup file changed since ${base:0:12}"
+    changed=$(git diff --name-only "$base" -- "${watched[@]}" | paste -sd ' ' -)
+    echo "test-zsh-linux: running because these changed since ${base:0:12}: $changed"
     JUST={{ quote(just_executable()) }} bash tests/run-zsh-linux.sh

@@ -519,6 +519,9 @@ def run_case(
         home.mkdir(mode=0o700)
         fake_bin.mkdir(mode=0o700)
         fresh_checkout(public_source, public, label="public")
+        # The checkout is taken anew for each case, so check its own pin: the
+        # fake mise answers with this interpreter whatever the tree pins.
+        require_pinned_interpreter(public)
         if private_source and private:
             fresh_checkout(private_source, private, label="private")
         write_fake_tools(fake_bin, tool_log)

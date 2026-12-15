@@ -8,7 +8,7 @@ exact version such as 3.15.3, or a prefix such as 3.15 that matches 3.15.x but
 not 3.150.
 
 Usage: mise_python_pin.py CONFIG LOCK
-Prints the download URL, then its SHA-256, one per line.
+Prints the locked version, the download URL, then its SHA-256, one per line.
 """
 
 from __future__ import annotations
@@ -120,6 +120,7 @@ def main(arguments: list[str]) -> int:
     except (OSError, PinError) as exc:
         print(f"mise_python_pin: {exc}", file=sys.stderr)
         return 1
+    print(download.version)
     print(download.url)
     print(download.sha256)
     return 0

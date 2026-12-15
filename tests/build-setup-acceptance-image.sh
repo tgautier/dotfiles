@@ -45,7 +45,8 @@ for file in config.toml mise.lock; do
     fi
 done
 
-# Prints the archive URL, then its SHA-256, for the pinned Python on linux-x64.
+# Prints the locked version, the archive URL, then its SHA-256, for the pinned
+# Python on linux-x64.
 # tests/mise_python_pin.py decides which lock entry the pin names, the same
 # rule the acceptance harness applies to its own interpreter.
 if ! locked=$("$just_bin" --justfile "$public_dir/Justfile" _python -I \
@@ -53,15 +54,17 @@ if ! locked=$("$just_bin" --justfile "$public_dir/Justfile" _python -I \
     echo "build-setup-acceptance-image: cannot read the pinned Python from config/mise/mise.lock" >&2
     exit 1
 fi
-if [[ "$locked" == *$'\n'*$'\n'* ]] ||
-    ! { read -r python_url && read -r python_sha256; } <<<"$locked" ||
+if [[ "$locked" == *$'\n'*$'\n'*$'\n'* ]] ||
+    ! { read -r python_version && read -r python_url && read -r python_sha256; } <<<"$locked" ||
+    [[ ! "$python_version" =~ ^[0-9]+(\.[0-9]+)+$ ]] ||
     [[ ! "$python_sha256" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "build-setup-acceptance-image: expected a URL and a SHA-256, got: $locked" >&2
+    echo "build-setup-acceptance-image: expected a version, a URL and a SHA-256, got: $locked" >&2
     exit 1
 fi
 
 if ! image_id=$(docker build \
     --platform linux/amd64 \
+    --build-arg "PYTHON_VERSION=$python_version" \
     --build-arg "PYTHON_URL=$python_url" \
     --build-arg "PYTHON_SHA256=$python_sha256" \
     --file "$script_dir/setup-acceptance.Dockerfile" \

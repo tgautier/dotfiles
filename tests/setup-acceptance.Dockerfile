@@ -3,8 +3,11 @@ FROM ubuntu@sha256:561618e2c15bf2397621dd04f96926663a3b5616c189cf7e38db7e82f5c53
 ARG TARGETARCH
 ARG JUST_VERSION=1.58.0
 ARG CHEZMOI_VERSION=2.72.0
-# The pinned Python's linux-x64 archive and SHA-256 from config/mise/mise.lock;
-# tests/run-linux-acceptance.sh reads them there and passes both.
+# The pinned Python's locked version, linux-x64 archive and SHA-256 from
+# config/mise/mise.lock; tests/build-setup-acceptance-image.sh reads them there
+# and passes all three. The build refuses an archive whose interpreter reports
+# another version than the lock entry it came from.
+ARG PYTHON_VERSION
 ARG PYTHON_URL
 ARG PYTHON_SHA256
 
@@ -24,6 +27,7 @@ RUN set -eux; \
         echo "config/mise/mise.lock pins Python for linux-x64 only; build for linux/amd64" >&2; \
         exit 64; \
     fi; \
+    test -n "$PYTHON_VERSION"; \
     test -n "$PYTHON_URL"; \
     test -n "$PYTHON_SHA256"; \
     curl --fail --location --silent --show-error "$PYTHON_URL" --output /tmp/python.tar.gz; \
@@ -32,7 +36,7 @@ RUN set -eux; \
     tar --extract --gzip --file /tmp/python.tar.gz --directory /opt/python --strip-components 1; \
     ln -s /opt/python/bin/python3 /usr/local/bin/python3; \
     rm -f /tmp/python.tar.gz; \
-    python3 -c 'import os, sys; assert hasattr(os, "waitid"); print(sys.version)'
+    python3 -c 'import os, platform, sys; expected = os.environ["PYTHON_VERSION"]; found = platform.python_version(); assert hasattr(os, "waitid"); assert found == expected, f"archive holds Python {found}, the lock says {expected}"; print(sys.version)'
 
 RUN set -eux; \
     case "$TARGETARCH" in \

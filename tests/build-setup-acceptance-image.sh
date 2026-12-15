@@ -46,7 +46,10 @@ print(checksum.removeprefix("sha256:"))
     echo "build-setup-acceptance-image: cannot read the pinned Python from config/mise/mise.lock" >&2
     exit 1
 fi
-{ read -r python_url && read -r python_sha256; } <<<"$locked"
+if ! { read -r python_url && read -r python_sha256; } <<<"$locked"; then
+    echo "build-setup-acceptance-image: expected a URL and a SHA-256, got: $locked" >&2
+    exit 1
+fi
 
 docker build \
     --platform linux/amd64 \

@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import TypedDict
 from unittest import mock
 
+# Generated Python fixtures run on the interpreter running this module, the
+# pinned one, never on whichever python3 comes first on PATH.
+PYTHON_SHEBANG = f"#!{sys.executable}\n"
+
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "bin/chezmoi-cutover"
 LOADER = importlib.machinery.SourceFileLoader("chezmoi_cutover_tests", str(SCRIPT_PATH))
 # typeshed's LoaderProtocol still requires load_module, which Python 3.15
@@ -61,9 +65,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         self._make_repository(self.public, private=False)
         self.script = self.public / "bin/chezmoi-cutover"
         self.fake_chezmoi.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import json
                 import os
                 from pathlib import Path
@@ -116,9 +120,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         )
         self.fake_chezmoi.chmod(0o700)
         self.fake_parity.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import json
                 import os
                 from pathlib import Path
@@ -147,9 +151,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         )
         self.fake_parity.chmod(0o700)
         self.fake_just.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import json
                 import os
                 from pathlib import Path
@@ -439,9 +443,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         launcher = self.root / f"descendant-launcher-{wait}"
         final_action = "time.sleep(60)" if wait else "raise SystemExit(0)"
         launcher.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 f"""\
-                #!/usr/bin/env python3
                 import os
                 from pathlib import Path
                 import subprocess
@@ -482,9 +486,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
     def _output_launcher(self) -> Path:
         launcher = self.root / "output-launcher"
         launcher.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import os
                 from pathlib import Path
                 import sys
@@ -612,9 +616,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
 
         multi_call = self.root / "multi-call"
         multi_call.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 f"""\
-                #!/usr/bin/env python3
                 import os
                 import sys
 

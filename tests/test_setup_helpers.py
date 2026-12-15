@@ -10,6 +10,10 @@ import textwrap
 import unittest
 from pathlib import Path
 
+# Generated Python fixtures run on the interpreter running this module, the
+# pinned one, never on whichever python3 comes first on PATH.
+PYTHON_SHEBANG = f"#!{sys.executable}\n"
+
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 
@@ -117,9 +121,9 @@ class RoborevInstallHookTests(unittest.TestCase):
         # line the way Linux installs do, "block" also bumps the block version.
         fake = self.fake_bin / "roborev"
         fake.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 f"""\
-                #!/usr/bin/env python3
                 import os
                 from pathlib import Path
                 import sys
@@ -432,9 +436,9 @@ class LinuxAptBaseTests(unittest.TestCase):
             # for one architecture and installed for the other, and everything
             # else is installed. FAKE_BROKEN_DB fails as dpkg does on an
             # unreadable database, with exit 2.
-            "dpkg-query": textwrap.dedent(
+            "dpkg-query": PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import os
                 import sys
 

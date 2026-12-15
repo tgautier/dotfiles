@@ -24,10 +24,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The image carries the Python that HEAD pins, the revision archived below.
-bash "$script_dir/build-setup-acceptance-image.sh" "$image_name" HEAD
+# Resolve HEAD once, so the image's Python and the archive come from the same
+# commit even if HEAD moves during the build.
+if ! rev=$(git -C "$public_dir" rev-parse --verify --quiet 'HEAD^{commit}'); then
+    echo "run-linux-acceptance: HEAD is not a commit" >&2
+    exit 1
+fi
+# The image carries the Python that $rev pins, the revision archived below.
+image_id=$(bash "$script_dir/build-setup-acceptance-image.sh" "$image_name" "$rev")
 
-git -C "$public_dir" archive --format=tar --output="$staging/public.tar" HEAD
+git -C "$public_dir" archive --format=tar --output="$staging/public.tar" "$rev"
 
 run_container() {
     local label="$1"
@@ -42,7 +48,7 @@ run_container() {
         --env "GIT_CONFIG_NOSYSTEM=1" \
         --env "HOME=/home/acceptance" \
         --env "LC_ALL=C.UTF-8" \
-        "$image_name" \
+        "$image_id" \
         bash -euo pipefail -c '
             mkdir -p /srv/public
             tar -xf /tmp/public.tar -C /srv/public

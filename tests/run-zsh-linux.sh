@@ -40,10 +40,14 @@ if [[ -z "$rev" ]] && ! rev=$(git -C "$public_dir" write-tree); then
     echo "run-zsh-linux: cannot write the staged tree; resolve unmerged paths first" >&2
     exit 1
 fi
-if ! git -C "$public_dir" rev-parse --verify --quiet "$rev^{tree}" >/dev/null; then
+if ! resolved=$(git -C "$public_dir" rev-parse --verify --quiet "$rev^{object}") ||
+    ! git -C "$public_dir" rev-parse --verify --quiet "$resolved^{tree}" >/dev/null; then
     echo "run-zsh-linux: not a commit or tree: $rev" >&2
     exit 64
 fi
+# Pin the object, so the image's Python and the archive read the same tree
+# even if a name such as a branch moves during the run.
+rev=$resolved
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "run-zsh-linux: docker is not installed" >&2
@@ -88,7 +92,7 @@ SH
 chmod 0755 "$staging/mise-stub/mise"
 
 # The image carries the Python that $rev pins, the revision archived above.
-bash "$script_dir/build-setup-acceptance-image.sh" "$image_name" "$rev"
+image_id=$(bash "$script_dir/build-setup-acceptance-image.sh" "$image_name" "$rev")
 
 docker run --rm \
     --platform linux/amd64 \
@@ -103,7 +107,7 @@ docker run --rm \
     --env "HOME=/home/acceptance" \
     --env "LC_ALL=C.UTF-8" \
     --env "TERM=xterm-256color" \
-    "$image_name" \
+    "$image_id" \
     bash -euo pipefail -c '
         mkdir -p /srv/public
         tar -xf /tmp/public.tar -C /srv/public

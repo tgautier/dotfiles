@@ -20,6 +20,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+# Generated Python fixtures run on the interpreter running this module, the
+# pinned one, never on whichever python3 comes first on PATH.
+PYTHON_SHEBANG = f"#!{sys.executable}\n"
+
 COMMAND_TIMEOUT_SECONDS = 600
 
 
@@ -136,9 +140,9 @@ def write_fake_tools(fake_bin: Path, log_path: Path) -> None:
 
     dispatcher = fake_bin / "acceptance-tool"
     dispatcher.write_text(
-        textwrap.dedent(
+        PYTHON_SHEBANG
+        + textwrap.dedent(
             """\
-            #!/usr/bin/env python3
             import json
             import os
             from pathlib import Path

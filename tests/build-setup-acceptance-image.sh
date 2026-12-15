@@ -11,8 +11,12 @@ set -euo pipefail
 # for linux/amd64; callers run it with the same --platform.
 #
 # Usage: build-setup-acceptance-image.sh IMAGE_NAME REV
+# Prints the built image's ID on stdout. Callers run that ID, not the shared
+# IMAGE_NAME tag, so a concurrent build of another pin cannot swap the image
+# under them; the tag only keeps Docker's build cache warm.
 # JUST names the just binary that runs this repository's `_python` recipe,
-# which reads the lock with the pinned interpreter; the recipes set it.
+# which reads the lock with the pinned interpreter. The recipes set it; a
+# direct call falls back to the just on PATH.
 
 if [[ $# -ne 2 || -z "$1" || -z "$2" ]]; then
     echo "usage: build-setup-acceptance-image.sh IMAGE_NAME REV" >&2
@@ -22,7 +26,11 @@ image_name=$1
 rev=$2
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 public_dir="$(cd "$script_dir/.." && pwd)"
-just_bin="${JUST:?JUST must name the just binary; run this through a just recipe}"
+just_bin=${JUST:-}
+if [[ -z "$just_bin" ]] && ! just_bin=$(command -v just); then
+    echo "build-setup-acceptance-image: just not found; set JUST or put just on PATH" >&2
+    exit 1
+fi
 
 pins="$(mktemp -d)"
 cleanup() {
@@ -67,11 +75,19 @@ if ! { read -r python_url && read -r python_sha256; } <<<"$locked"; then
     exit 1
 fi
 
-docker build \
+if ! image_id=$(docker build \
     --platform linux/amd64 \
     --build-arg "PYTHON_URL=$python_url" \
     --build-arg "PYTHON_SHA256=$python_sha256" \
     --file "$script_dir/setup-acceptance.Dockerfile" \
     --tag "$image_name" \
     --quiet \
-    "$script_dir" >/dev/null
+    "$script_dir"); then
+    echo "build-setup-acceptance-image: docker build failed" >&2
+    exit 1
+fi
+if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "build-setup-acceptance-image: docker build printed no image ID: $image_id" >&2
+    exit 1
+fi
+printf '%s\n' "$image_id"

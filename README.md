@@ -390,7 +390,7 @@ just test-setup-acceptance-linux            # public-only
 just test-setup-acceptance-linux-private    # with private companion
 ```
 
-Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, zsh, and the Python that `config/mise/config.toml` pins, downloaded from the URL `config/mise/mise.lock` records and checked against its SHA-256. The lock records that Python for linux-x64 only, so the image is built and run for linux/amd64, under emulation on an arm64 host. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Besides Docker, the host needs mise and the pinned Python, which `just setup` installs: the image build reads the lock with it.
+Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, zsh, and the Python that `config/mise/config.toml` pins, downloaded from the URL `config/mise/mise.lock` records and checked against its SHA-256. The image installs the lock's linux-x64 entry for that Python, so it is built and run for linux/amd64, under emulation on an arm64 host. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Besides Docker, the host needs mise and the pinned Python, which `just setup` installs: the image build reads the lock with it.
 
 ### Evidence boundaries
 

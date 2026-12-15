@@ -26,4 +26,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `config/mise/mise.lock` also covers linux-arm64, as `lockfile_platforms` in `config/mise/config.toml` now declares, so `just test-mise-linux` installs every pinned tool natively on an Apple Silicon Mac instead of failing under `--locked` (#6).
 - The missing-package warning in `just setup` on Linux passes `-` to `paste`, which BSD `paste` requires, so its fixture test passes on macOS.

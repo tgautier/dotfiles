@@ -17,9 +17,13 @@ from pathlib import Path
 from typing import TypedDict
 from unittest import mock
 
+from python_launcher import PYTHON_SHEBANG
+
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "bin/chezmoi-cutover"
 LOADER = importlib.machinery.SourceFileLoader("chezmoi_cutover_tests", str(SCRIPT_PATH))
-SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+# typeshed's LoaderProtocol still requires load_module, which Python 3.15
+# removed from SourceFileLoader; spec_from_loader itself never calls it.
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)  # ty: ignore[invalid-argument-type]
 if SPEC is None:
     raise RuntimeError("could not load chezmoi operator module")
 CUTOVER = importlib.util.module_from_spec(SPEC)
@@ -59,9 +63,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         self._make_repository(self.public, private=False)
         self.script = self.public / "bin/chezmoi-cutover"
         self.fake_chezmoi.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import json
                 import os
                 from pathlib import Path
@@ -114,9 +118,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         )
         self.fake_chezmoi.chmod(0o700)
         self.fake_parity.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import json
                 import os
                 from pathlib import Path
@@ -130,6 +134,7 @@ class ChezmoiCutoverTests(unittest.TestCase):
                             "chezmoi": str(Path(shutil.which("chezmoi")).resolve()),
                             "private": os.environ.get("DOTFILES_PRIVATE_DIR"),
                             "public": os.environ.get("DOTFILES_DIR"),
+                            "python": os.environ.get("DOTFILES_PYTHON"),
                         },
                         sort_keys=True,
                     ),
@@ -144,9 +149,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         )
         self.fake_parity.chmod(0o700)
         self.fake_just.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import json
                 import os
                 from pathlib import Path
@@ -237,6 +242,7 @@ class ChezmoiCutoverTests(unittest.TestCase):
                 "FAKE_DESCENDANT_PID": str(self.descendant_pid),
                 "CHEZMOI_CONFIG_FILE": str(self.root / "foreign-config"),
                 "DOTFILES_DIR": str(self.root / "foreign-public"),
+                "DOTFILES_PYTHON": str(self.root / "foreign-interpreter"),
                 "GIT_DIR": str(self.root / "foreign-git-dir"),
                 "PYTHONPATH": str(self.root / "foreign-python"),
             }
@@ -306,6 +312,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         self.assertEqual(parity["chezmoi"], str(self.fake_chezmoi.resolve()))
         self.assertEqual(parity["private"], str(CUTOVER.lexical_absolute(self.private)))
         self.assertEqual(parity["public"], str(self.public.resolve()))
+        # The operator was started with sys.executable, and the checker must
+        # get that interpreter rather than the inherited foreign value.
+        self.assertEqual(parity["python"], sys.executable)
         applies = [
             record
             for record in self._records()
@@ -432,9 +441,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         launcher = self.root / f"descendant-launcher-{wait}"
         final_action = "time.sleep(60)" if wait else "raise SystemExit(0)"
         launcher.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 f"""\
-                #!/usr/bin/env python3
                 import os
                 from pathlib import Path
                 import subprocess
@@ -475,9 +484,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
     def _output_launcher(self) -> Path:
         launcher = self.root / "output-launcher"
         launcher.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import os
                 from pathlib import Path
                 import sys
@@ -605,9 +614,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
 
         multi_call = self.root / "multi-call"
         multi_call.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 f"""\
-                #!/usr/bin/env python3
                 import os
                 import sys
 

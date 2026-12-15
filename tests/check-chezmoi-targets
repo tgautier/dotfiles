@@ -32,13 +32,20 @@ check_duplicates() {
 main() {
     local script_dir repo_root manifest private_bridge private_session tmp header line_no
     local source_col target disposition chezmoi_source mode extra
-    local source_state expected_source_state diff_output link_destination
+    local source_state expected_source_state diff_output link_destination python
     script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
     repo_root=${1:-$(cd "$script_dir/.." && pwd -P)}
     manifest=${2:-"$repo_root/docs/chezmoi-targets.tsv"}
     private_bridge="$script_dir/private_chezmoi_bridge.py"
+    # The Python that config/mise/config.toml pins: `just link` passes the
+    # interpreter chezmoi-cutover runs on and `just test-chezmoi-canary` the
+    # one `_python` resolves. A python3 found on PATH may be older than the
+    # bridge's syntax allows.
+    python=${DOTFILES_PYTHON:-}
+    [[ "$python" == /* && -x "$python" ]] ||
+        fail "DOTFILES_PYTHON must name the pinned Python interpreter; run this through just link or just test-chezmoi-canary"
 
-    for command_name in chezmoi jq sort uniq cmp comm mktemp python3 wc tr; do
+    for command_name in chezmoi jq sort uniq cmp comm mktemp wc tr; do
         require_command "$command_name"
     done
     [[ -f "$private_bridge" ]] || fail "missing private chezmoi bridge"
@@ -113,7 +120,7 @@ main() {
                         # model removed, and a link elsewhere ships the wrong
                         # content while every byte comparison still passes.
                         [[ -L "$repo_root/home/$chezmoi_source" ]] || fail "shadow chezmoi source is not a symlink at line $line_no: $chezmoi_source"
-                        python3 -c 'import os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) else 1)' \
+                        "$python" -c 'import os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) else 1)' \
                             "$repo_root/home/$chezmoi_source" "$repo_root/$source_col" \
                             || fail "shadow chezmoi source resolves outside its manifest source at line $line_no: $chezmoi_source"
                     fi
@@ -159,7 +166,7 @@ main() {
         exit 1
     fi
 
-    python3 -B "$private_bridge" ownership --session-state "$private_session" --public-targets "$manifest"
+    "$python" -B "$private_bridge" ownership --session-state "$private_session" --public-targets "$manifest"
 
     run_chezmoi apply
     while IFS=$'\t' read -r source_col target disposition chezmoi_source mode extra; do
@@ -188,7 +195,7 @@ main() {
     diff_output=$(run_chezmoi diff)
     [[ -z "$diff_output" ]] || fail "second apply left a non-empty chezmoi diff"
 
-    python3 -B "$private_bridge" source --session-state "$private_session"
+    "$python" -B "$private_bridge" source --session-state "$private_session"
 
     local total_count shadow_count
     total_count=$(wc -l < "$tmp/all-targets" | tr -d ' ')

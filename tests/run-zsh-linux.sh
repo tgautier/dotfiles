@@ -40,10 +40,14 @@ if [[ -z "$rev" ]] && ! rev=$(git -C "$public_dir" write-tree); then
     echo "run-zsh-linux: cannot write the staged tree; resolve unmerged paths first" >&2
     exit 1
 fi
-if ! git -C "$public_dir" rev-parse --verify --quiet "$rev^{tree}" >/dev/null; then
+if ! resolved=$(git -C "$public_dir" rev-parse --verify --quiet "$rev^{object}") ||
+    ! git -C "$public_dir" rev-parse --verify --quiet "$resolved^{tree}" >/dev/null; then
     echo "run-zsh-linux: not a commit or tree: $rev" >&2
     exit 64
 fi
+# Pin the object, so the image's Python and the archive read the same tree
+# even if a name such as a branch moves during the run.
+rev=$resolved
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "run-zsh-linux: docker is not installed" >&2
@@ -76,16 +80,26 @@ print -rP -- "$PROMPT" >/dev/null
 print -r -- "probe: done"
 ZSH
 
-docker build \
-    --file "$script_dir/setup-acceptance.Dockerfile" \
-    --tag "$image_name" \
-    --quiet \
-    "$script_dir" >/dev/null
+# `just link` runs bin/chezmoi-cutover through `_python`, which asks mise for
+# the pinned interpreter. The image has that interpreter but no mise, so link
+# alone gets this stand-in, which answers only that question.
+mkdir "$staging/mise-stub"
+cat >"$staging/mise-stub/mise" <<'SH'
+#!/bin/sh
+[ "$*" = "which python3" ] || { echo "mise stand-in: unexpected call: $*" >&2; exit 1; }
+command -v python3
+SH
+chmod 0755 "$staging/mise-stub/mise"
+
+# The image carries the Python that $rev pins, the revision archived above.
+image_id=$(bash "$script_dir/build-setup-acceptance-image.sh" "$image_name" "$rev")
 
 docker run --rm \
+    --platform linux/amd64 \
     --mount "type=tmpfs,destination=/home/acceptance" \
     --volume "$staging/public.tar:/tmp/public.tar:ro" \
     --volume "$staging/probe.zsh:/tmp/probe.zsh:ro" \
+    --volume "$staging/mise-stub:/opt/mise-stub:ro" \
     --env "DOTFILES_DIR=/srv/public" \
     --env "DOTFILES_PRIVATE_DIR=/srv/no-private-companion" \
     --env "GIT_CONFIG_GLOBAL=/dev/null" \
@@ -93,7 +107,7 @@ docker run --rm \
     --env "HOME=/home/acceptance" \
     --env "LC_ALL=C.UTF-8" \
     --env "TERM=xterm-256color" \
-    "$image_name" \
+    "$image_id" \
     bash -euo pipefail -c '
         mkdir -p /srv/public
         tar -xf /tmp/public.tar -C /srv/public
@@ -104,7 +118,7 @@ docker run --rm \
         git config user.email "acceptance@example.invalid"
         git add --all
         git -c commit.gpgsign=false commit --quiet -m fixture
-        if ! just link >/tmp/link.log 2>&1; then
+        if ! PATH="/opt/mise-stub:$PATH" just link >/tmp/link.log 2>&1; then
             cat /tmp/link.log >&2
             echo "run-zsh-linux: just link failed" >&2
             exit 1

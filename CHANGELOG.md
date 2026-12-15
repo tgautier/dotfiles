@@ -10,11 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `just test-python-floor` covers the check that Ruff and ty target the pinned Python, in `just ci`.
+- `just lagging-casks` prints the lagging-cask report without the upgrade question, replacing the Homebrew guide's `python3 bin/brew-lagging-casks`.
 - `just adopt-new-history <sha>` moves a checkout to the remote's restarted history after copying its Git directory to a private backup, and proves the old history is gone from its object store; `just test-adopt-new-history` covers it in `just ci`.
 - Pre-push refuses history that reaches a root commit `main` on the remote lacks, alone or merged into the new history, reading that `main` from the remote itself.
 
 ### Changed
 
+- Recipes run this repository's Python files on the interpreter `config/mise/config.toml` pins, through a private `_python` recipe, instead of whichever `python3` comes first on `PATH`. Ruff and ty now target that pin, Python 3.15, instead of 3.9, ty checks both Linux and macOS, and `just lint-python` fails when either target differs from the pin. This fixes `just ci` on macOS, where `os.waitid` does not exist before Python 3.13.
+- The chezmoi parity checker runs the private bridge on the interpreter named by `DOTFILES_PYTHON`, which `just link` and `just test-chezmoi-canary` set to the pinned Python, instead of the `python3` on `PATH`.
+- The Linux setup acceptance and zsh containers run on the Python that the archived revision pins, downloaded from the URL and checksum in that revision's `config/mise/mise.lock`, and are built for linux/amd64. The image build refuses an archive whose Python version differs from its lock entry, and the setup acceptance harness refuses to run on any other Python.
 - An empty signature baseline in the hooks' shared library audits every commit back to the root.
 - Pre-push's signature and history checks ignore local `refs/replace` entries, so they judge the commits a push actually sends.
 - Restart the changelog. Comments, docs and tests no longer cite earlier issue numbers, `.git-blame-ignore-revs`, which named earlier commits, is removed, and so is the README's guide for moving a Linux or WSL machine off Linuxbrew, which no machine still needs and whose rollback named an earlier commit.
+
+### Fixed
+
+- The missing-package warning in `just setup` on Linux passes `-` to `paste`, which BSD `paste` requires, so its fixture test passes on macOS.

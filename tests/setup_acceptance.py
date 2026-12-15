@@ -19,6 +19,9 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import mise_python_pin
+from python_launcher import PYTHON_SHEBANG
+
 COMMAND_TIMEOUT_SECONDS = 600
 
 
@@ -135,14 +138,17 @@ def write_fake_tools(fake_bin: Path, log_path: Path) -> None:
 
     dispatcher = fake_bin / "acceptance-tool"
     dispatcher.write_text(
-        textwrap.dedent(
+        PYTHON_SHEBANG
+        + textwrap.dedent(
             """\
-            #!/usr/bin/env python3
             import json
             import os
             from pathlib import Path
             import sys
 
+            # The recipes resolve the pinned interpreter with `mise which
+            # python3`; this harness already runs on it.
+            PINNED_PYTHON = @PINNED_PYTHON@
             command = Path(sys.argv[0]).name
             with Path(os.environ["SETUP_ACCEPTANCE_TOOL_LOG"]).open(
                 "a", encoding="utf-8"
@@ -157,9 +163,11 @@ def write_fake_tools(fake_bin: Path, log_path: Path) -> None:
             if command == "curl":
                 print("unexpected network installer", file=sys.stderr)
                 raise SystemExit(97)
+            if command == "mise" and sys.argv[1:] == ["which", "python3"]:
+                print(PINNED_PYTHON)
             raise SystemExit(0)
             """
-        ),
+        ).replace("@PINNED_PYTHON@", repr(sys.executable)),
         encoding="utf-8",
     )
     dispatcher.chmod(0o755)
@@ -448,7 +456,13 @@ def verify_provisioning_calls(log_path: Path, public: Path, *, runs: int) -> Non
         expected_brew = None
     if by_command.get("brew") != expected_brew:
         raise AcceptanceError("setup did not invoke the expected Brewfile install")
-    expected_mise = [["install", "--locked"], ["env", "-s", "bash"]] * runs
+    # `just link` runs bin/chezmoi-cutover through `_python`, which asks mise
+    # for the pinned interpreter after the install.
+    expected_mise = [
+        ["install", "--locked"],
+        ["env", "-s", "bash"],
+        ["which", "python3"],
+    ] * runs
     if by_command.get("mise") != expected_mise:
         raise AcceptanceError("setup did not invoke the expected locked mise install")
     if by_command.get("roborev") != [["install-hook"]] * runs:
@@ -505,6 +519,9 @@ def run_case(
         home.mkdir(mode=0o700)
         fake_bin.mkdir(mode=0o700)
         fresh_checkout(public_source, public, label="public")
+        # The checkout is taken anew for each case, so check its own pin: the
+        # fake mise answers with this interpreter whatever the tree pins.
+        require_pinned_interpreter(public)
         if private_source and private:
             fresh_checkout(private_source, private, label="private")
         write_fake_tools(fake_bin, tool_log)
@@ -605,6 +622,23 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def require_pinned_interpreter(public: Path) -> None:
+    """Refuse to run on a Python other than the one the tested tree pins.
+
+    The fake mise answers `which python3` with this interpreter, so a mismatch
+    would test the recipes on a Python the checkout does not pin.
+    """
+
+    config = public / "config/mise/config.toml"
+    try:
+        pin = mise_python_pin.read_pin(config.read_text(encoding="utf-8"))
+    except mise_python_pin.PinError as exc:
+        raise AcceptanceError(f"{config}: {exc}") from exc
+    running = ".".join(str(part) for part in sys.version_info[:3])
+    if not mise_python_pin.pin_matches(pin, running):
+        raise AcceptanceError(f"running on Python {running}, but {config} pins {pin}")
+
+
 def main() -> int:
     """Run the platform's public-only and optional companion acceptance matrix."""
 
@@ -612,6 +646,7 @@ def main() -> int:
     try:
         public_source = arguments.public_source.resolve(strict=True)
         require_clean_repository(public_source, label="public")
+        require_pinned_interpreter(public_source)
         private_source = None
         if arguments.private_source is not None:
             private_source = arguments.private_source.resolve(strict=True)

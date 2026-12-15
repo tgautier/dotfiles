@@ -4,10 +4,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+
+from python_launcher import PYTHON_SHEBANG
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 
@@ -116,9 +119,9 @@ class RoborevInstallHookTests(unittest.TestCase):
         # line the way Linux installs do, "block" also bumps the block version.
         fake = self.fake_bin / "roborev"
         fake.write_text(
-            textwrap.dedent(
+            PYTHON_SHEBANG
+            + textwrap.dedent(
                 f"""\
-                #!/usr/bin/env python3
                 import os
                 from pathlib import Path
                 import sys
@@ -431,9 +434,9 @@ class LinuxAptBaseTests(unittest.TestCase):
             # for one architecture and installed for the other, and everything
             # else is installed. FAKE_BROKEN_DB fails as dpkg does on an
             # unreadable database, with exit 2.
-            "dpkg-query": textwrap.dedent(
+            "dpkg-query": PYTHON_SHEBANG
+            + textwrap.dedent(
                 """\
-                #!/usr/bin/env python3
                 import os
                 import sys
 
@@ -695,7 +698,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.configs.touch()
         stubs = {
             # The dry run answers with FAKE_PENDING; FAKE_LOCK_STATUS fails the
-            # writing pass. Each call also records its working directory and
+            # writing pass; `which python3` answers with FAKE_PYTHON. Each call also records its working directory and
             # the config mise was given.
             "mise": textwrap.dedent(
                 """\
@@ -703,6 +706,10 @@ class MiseAndPythonGateTests(unittest.TestCase):
                 printf '%s %s\\n' "$PWD" "${MISE_GLOBAL_CONFIG_FILE-unset}" >> "$FAKE_CONFIGS"
                 case "$*" in
                     *--dry-run*) printf '%s\\n' "$FAKE_PENDING" ;;
+                    "which python3")
+                        # _python must clear the variable that overrides the pin.
+                        [ -z "${MISE_PYTHON_VERSION+set}" ] || exit 9
+                        printf '%s\\n' "$FAKE_PYTHON" ;;
                     *) exit "$FAKE_LOCK_STATUS" ;;
                 esac
                 """
@@ -727,6 +734,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
                 "MISE_GLOBAL_CONFIG_FILE": str(root / "deployed-config.toml"),
                 "FAKE_PENDING": "[]",
                 "FAKE_LOCK_STATUS": "0",
+                "FAKE_PYTHON": sys.executable,
             }
         )
 
@@ -826,11 +834,37 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.assertEqual(
             self.calls_made(),
             [
+                "mise which python3",
+                "mise which python3",
                 f"ruff format --check {listed}",
                 f"ruff check {listed}",
-                f"ty check {listed}",
+                f"ty check --python-platform linux {listed}",
+                f"ty check --python-platform darwin {listed}",
             ],
         )
+        # Both lookups read the tracked config from /, not the deployed one.
+        tracked = REPOSITORY / "config/mise/config.toml"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines(),
+            [f"/ {tracked}"] * 2,
+        )
+
+    def test_lint_python_ignores_a_python_version_override(self) -> None:
+        self.environment["MISE_PYTHON_VERSION"] = "3.12"
+
+        completed = self.run_just("lint-python")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls_made()[:2], ["mise which python3"] * 2)
+
+    def test_lint_python_stops_when_the_pinned_python_is_missing(self) -> None:
+        self.environment["FAKE_PYTHON"] = ""
+
+        completed = self.run_just("lint-python")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("is not installed; run 'just setup'", completed.stderr)
+        self.assertEqual(self.calls_made(), ["mise which python3"])
 
     def test_lint_python_fails_when_a_tracked_script_is_not_listed(self) -> None:
         # bin/chezmoi-cutover has no .py suffix, so only its shebang marks it.

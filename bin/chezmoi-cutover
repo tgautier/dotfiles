@@ -16,12 +16,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import IO, Any, Callable
+from typing import IO, Any
 
 MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
@@ -68,7 +68,7 @@ class SourceState:
 @contextmanager
 def recoverable_termination_signals(
     *, retain_committed_handlers: bool = False
-) -> Generator[TerminationState, None, None]:
+) -> Generator[TerminationState]:
     """Convert termination signals and restore handlers unless success retains them."""
 
     state = TerminationState()
@@ -245,7 +245,7 @@ def ensure_private_directory(path: Path, *, label: str) -> Path:
 
 
 @contextmanager
-def operator_lock(state_root: Path) -> Generator[None, None, None]:
+def operator_lock(state_root: Path) -> Generator[None]:
     """Serialize every command that shares the persistent chezmoi state."""
 
     lock_path = state_root / "operator.lock"
@@ -400,7 +400,7 @@ def terminate_process_group(process: subprocess.Popen[bytes], *, label: str) -> 
 
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError, PermissionError:
         try:
             process.wait(timeout=PROCESS_GROUP_CLEANUP_SECONDS)
         except subprocess.TimeoutExpired as exc:
@@ -728,9 +728,14 @@ def run_parity_check(
     """Validate the current public and optional private ownership contracts."""
 
     checker = require_regular_file(checker, label="chezmoi parity checker")
+    if not Path(sys.executable).is_absolute():
+        raise CutoverError("cannot name this interpreter for the chezmoi parity check")
     environment = command_environment(home)
     environment["DOTFILES_DIR"] = str(public)
     environment["DOTFILES_PRIVATE_DIR"] = str(private)
+    # The checker runs the private bridge on this interpreter, the one
+    # `just link` resolved from the mise pin, never a python3 found on PATH.
+    environment["DOTFILES_PYTHON"] = sys.executable
     print("==> isolated public/private chezmoi parity check", file=sys.stderr)
     try:
         with tempfile.TemporaryDirectory(prefix="chezmoi-link-tools-") as temporary:

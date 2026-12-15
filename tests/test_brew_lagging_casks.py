@@ -17,7 +17,9 @@ SCRIPT_PATH = Path(__file__).resolve().parents[1] / "bin/brew-lagging-casks"
 LOADER = importlib.machinery.SourceFileLoader(
     "brew_lagging_casks_tests", str(SCRIPT_PATH)
 )
-SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+# typeshed's LoaderProtocol still requires load_module, which Python 3.15
+# removed from SourceFileLoader; spec_from_loader itself never calls it.
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)  # ty: ignore[invalid-argument-type]
 if SPEC is None:
     raise RuntimeError("could not load brew-lagging-casks module")
 LAGGING = importlib.util.module_from_spec(SPEC)

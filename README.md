@@ -232,7 +232,7 @@ Or run individual update steps:
 | `just update-rust`          | Update Rust toolchain                                                                 |
 | `just update-lagging-casks` | List auto-updating apps behind the Homebrew tap and offer to upgrade them             |
 
-`just update` runs `update-lagging-casks` last, so the list shows only apps that every upgrade step left behind. It then asks once whether to upgrade them, and the default answer changes nothing. See [Homebrew](docs/homebrew.md#auto-updating-casks-are-left-to-their-own-updaters) for how to read the list.
+`just update` runs `update-lagging-casks` last, so the list shows only apps that every upgrade step left behind. It then asks once whether to upgrade them, and the default answer changes nothing. `just lagging-casks` prints the same list without the question. See [Homebrew](docs/homebrew.md#auto-updating-casks-are-left-to-their-own-updaters) for how to read the list.
 
 ### Applying config changes
 
@@ -390,7 +390,7 @@ just test-setup-acceptance-linux            # public-only
 just test-setup-acceptance-linux-private    # with private companion
 ```
 
-Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, Python 3, and zsh. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Docker is the only host dependency.
+Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, zsh, and the Python that `config/mise/config.toml` pins, downloaded from the URL `config/mise/mise.lock` records and checked against its SHA-256. The lock records that Python for linux-x64 only, so the image is built and run for linux/amd64, under emulation on an arm64 host. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Besides Docker, the host needs mise and the pinned Python, which `just setup` installs: the image build reads the lock with it.
 
 ### Evidence boundaries
 
@@ -466,7 +466,7 @@ Individual targets:
 | Target | Description |
 | --- | --- |
 | `just lint-shell` | ShellCheck on scripts, tests, and zsh |
-| `just lint-python` | Check that every tracked Python file is listed, compiles with warnings as errors, is Ruff-formatted, and passes Ruff lint and ty |
+| `just lint-python` | Check that every tracked Python file is listed, that Ruff and ty target the pinned Python, and that each file compiles with warnings as errors, is Ruff-formatted, and passes Ruff lint and ty for both Linux and macOS |
 | `just lint-markdown` | markdownlint-cli2 |
 | `just lint-changelog` | Reject duplicate subheadings within any CHANGELOG date section |
 | `just lint-brewfile` | Ruby syntax check on Brewfiles |
@@ -479,6 +479,7 @@ Individual targets:
 | `just test-setup-acceptance-manifest` | Fixture-test how setup acceptance reads the private dedicated-target manifest |
 | `just test-brew-lagging-casks` | Fixture-test the lagging-cask report and its upgrade prompt |
 | `just test-repo-backup` | Fixture-test the repository backup against a local remote and a fake `gh` |
+| `just test-python-floor` | Fixture-test the check that Ruff and ty target the pinned Python |
 | `just test-chezmoi-canary` | Run public parity plus optional private ownership and source canaries in isolation |
 | `just test-local-gate` | Fixture-test identity, signature-header ancestry, history shared with the remote's `main`, and exact-tip evidence |
 | `just test-adopt-new-history` | Fixture-test that `just adopt-new-history` refuses unsafe states and removes the replaced history |
@@ -491,7 +492,7 @@ Individual targets:
 | `just test-mise-linux` | Install every pinned mise tool in an Ubuntu 26.04 container that has only the WSL quick start's apt packages, under the environment `zshenv` exports |
 | `just test-mise-linux-if-changed` | Part of `just ci`: run `test-mise-linux` when the branch changes the mise pins, `zshenv`, the quick-start apt list, or the test itself since its merge base with `origin/main`; otherwise print that it skipped. Needs a running Docker daemon when it triggers |
 | `just test-zsh-linux` | Deploy the staged tree (the committed tree on a clean checkout) with `just link` in the Linux acceptance container, then start a non-interactive zsh, two interactive login shells (full `compinit`, then the cached `compinit -C`), then a non-login and a login interactive shell that must both have `~/.cargo/bin` on `PATH` ahead of `/usr/bin`, a non-interactive login shell that must have it first, and a non-interactive shell that must have mise's shims on `PATH`. Fails on a non-zero exit or any stderr output |
-| `just test-zsh-linux-if-changed` | Part of `just ci`: run `test-zsh-linux` when the branch changes `zshenv`, `zprofile`, `zshrc`, `zlogin`, `zsh/`, their chezmoi entries, or the test itself since its merge base with `origin/main`; otherwise print that it skipped. Needs a running Docker daemon when it triggers |
+| `just test-zsh-linux-if-changed` | Part of `just ci`: run `test-zsh-linux` when the branch changes `zshenv`, `zprofile`, `zshrc`, `zlogin`, `zsh/`, their chezmoi entries, the test itself, or the Python pin its image installs since its merge base with `origin/main`; otherwise print that it skipped. Needs a running Docker daemon when it triggers |
 | `just ci-publish` | Publish the pushed exact-tip attestation for strict GitHub branch protection |
 | `just adopt-new-history <sha>` | Move this checkout to the remote's restarted history, rooted at `<sha>` (see `docs/local-shipping-gate.md`) |
 | `just link` | Refresh public/private chezmoi sources and private dedicated targets |

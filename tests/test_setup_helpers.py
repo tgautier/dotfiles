@@ -10,9 +10,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-# Generated Python fixtures run on the interpreter running this module, the
-# pinned one, never on whichever python3 comes first on PATH.
-PYTHON_SHEBANG = f"#!{sys.executable}\n"
+from python_launcher import PYTHON_SHEBANG
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 

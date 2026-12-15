@@ -17,9 +17,7 @@ from pathlib import Path
 from typing import TypedDict
 from unittest import mock
 
-# Generated Python fixtures run on the interpreter running this module, the
-# pinned one, never on whichever python3 comes first on PATH.
-PYTHON_SHEBANG = f"#!{sys.executable}\n"
+from python_launcher import PYTHON_SHEBANG
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "bin/chezmoi-cutover"
 LOADER = importlib.machinery.SourceFileLoader("chezmoi_cutover_tests", str(SCRIPT_PATH))

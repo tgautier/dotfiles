@@ -41,7 +41,7 @@ test-adopt-new-history:
 # line is a python shebang. lint-python fails when the list and the tracked
 # files differ, so a new script cannot skip the checks. ruff and ty are pinned
 # in config/mise/config.toml and configured by ruff.toml and ty.toml.
-python_files := "bin/brew-lagging-casks bin/chezmoi-cutover bin/repo-backup tests/check_python_floor.py tests/private_chezmoi_bridge.py tests/setup_acceptance.py tests/test_brew_lagging_casks.py tests/test_check_python_floor.py tests/test_chezmoi_cutover.py tests/test_private_chezmoi_bridge.py tests/test_repo_backup.py tests/test_setup_acceptance.py tests/test_setup_helpers.py"
+python_files := "bin/brew-lagging-casks bin/chezmoi-cutover bin/repo-backup tests/check_python_floor.py tests/mise_python_pin.py tests/private_chezmoi_bridge.py tests/python_launcher.py tests/setup_acceptance.py tests/test_brew_lagging_casks.py tests/test_check_python_floor.py tests/test_chezmoi_cutover.py tests/test_private_chezmoi_bridge.py tests/test_repo_backup.py tests/test_setup_acceptance.py tests/test_setup_helpers.py"
 
 [doc("Check tracked Python compiles with warnings as errors, is Ruff-formatted, and passes Ruff lint and ty")]
 lint-python:

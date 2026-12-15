@@ -15,14 +15,12 @@ import sys
 import tarfile
 import tempfile
 import textwrap
-import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-# Generated Python fixtures run on the interpreter running this module, the
-# pinned one, never on whichever python3 comes first on PATH.
-PYTHON_SHEBANG = f"#!{sys.executable}\n"
+import mise_python_pin
+from python_launcher import PYTHON_SHEBANG
 
 COMMAND_TIMEOUT_SECONDS = 600
 
@@ -630,13 +628,11 @@ def require_pinned_interpreter(public: Path) -> None:
 
     config = public / "config/mise/config.toml"
     try:
-        pin = tomllib.loads(config.read_text(encoding="utf-8"))["tools"]["python"]
-    except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
-        raise AcceptanceError(f"{config} pins no Python: {exc}") from exc
-    if not isinstance(pin, str):
-        raise AcceptanceError(f"{config} pins Python as {pin!r}, not a version")
+        pin = mise_python_pin.read_pin(config.read_text(encoding="utf-8"))
+    except mise_python_pin.PinError as exc:
+        raise AcceptanceError(f"{config}: {exc}") from exc
     running = ".".join(str(part) for part in sys.version_info[:3])
-    if running != pin and not running.startswith(f"{pin}."):
+    if not mise_python_pin.pin_matches(pin, running):
         raise AcceptanceError(f"running on Python {running}, but {config} pins {pin}")
 
 

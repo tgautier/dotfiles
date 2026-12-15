@@ -46,31 +46,16 @@ for file in config.toml mise.lock; do
 done
 
 # Prints the archive URL, then its SHA-256, for the pinned Python on linux-x64.
-if ! locked=$("$just_bin" --justfile "$public_dir/Justfile" _python -I -c '
-import re
-import sys
-import tomllib
-from pathlib import Path
-
-config, lock = (Path(argument) for argument in sys.argv[1:])
-pin = tomllib.loads(config.read_text(encoding="utf-8"))["tools"]["python"]
-entries = tomllib.loads(lock.read_text(encoding="utf-8"))["tools"]["python"]
-matches = [entry for entry in entries if entry.get("version") == pin]
-if len(matches) != 1:
-    sys.exit(f"{lock} holds {len(matches)} entries for the pinned Python {pin}")
-platform = matches[0].get("platforms.linux-x64") or {}
-url = platform.get("url", "")
-checksum = platform.get("checksum", "")
-prefix = "https://github.com/astral-sh/python-build-standalone/releases/download/"
-if not url.startswith(prefix) or re.fullmatch(r"sha256:[0-9a-f]{64}", checksum) is None:
-    sys.exit(f"{lock} has no linux-x64 download with a SHA-256 for Python {pin}")
-print(url)
-print(checksum.removeprefix("sha256:"))
-' "$pins/config.toml" "$pins/mise.lock"); then
+# tests/mise_python_pin.py decides which lock entry the pin names, the same
+# rule the acceptance harness applies to its own interpreter.
+if ! locked=$("$just_bin" --justfile "$public_dir/Justfile" _python -I \
+    "$script_dir/mise_python_pin.py" "$pins/config.toml" "$pins/mise.lock"); then
     echo "build-setup-acceptance-image: cannot read the pinned Python from config/mise/mise.lock" >&2
     exit 1
 fi
-if ! { read -r python_url && read -r python_sha256; } <<<"$locked"; then
+if [[ "$locked" == *$'\n'*$'\n'* ]] ||
+    ! { read -r python_url && read -r python_sha256; } <<<"$locked" ||
+    [[ ! "$python_sha256" =~ ^[0-9a-f]{64}$ ]]; then
     echo "build-setup-acceptance-image: expected a URL and a SHA-256, got: $locked" >&2
     exit 1
 fi

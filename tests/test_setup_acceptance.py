@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import mise_python_pin
+import python_launcher
 import setup_acceptance as acceptance
 
 
@@ -160,6 +165,150 @@ class PinnedInterpreterTests(unittest.TestCase):
 
         with self.assertRaisesRegex(acceptance.AcceptanceError, "not a version"):
             acceptance.require_pinned_interpreter(self.public)
+
+
+class PythonLauncherTests(unittest.TestCase):
+    """Generated fixtures run on the chosen interpreter, never PATH's python3."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        # A python3 first on PATH that must never run.
+        broken = self.root / "broken-path"
+        broken.mkdir()
+        (broken / "python3").write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")
+        (broken / "python3").chmod(0o755)
+        self.environment = {
+            **os.environ,
+            "PATH": f"{broken}{os.pathsep}{os.environ['PATH']}",
+        }
+
+    def fixture(self, header: str) -> Path:
+        script = self.root / "fixture tool"
+        script.write_text(
+            header + "import json, sys\nprint(json.dumps(sys.argv))\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return script
+
+    def run_fixture(self, script: Path) -> list[str]:
+        completed = subprocess.run(
+            [str(script), "one", "two words"],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return json.loads(completed.stdout)
+
+    def test_the_module_launcher_runs_this_interpreter(self) -> None:
+        script = self.fixture(python_launcher.PYTHON_SHEBANG)
+
+        self.assertEqual(self.run_fixture(script), [str(script), "one", "two words"])
+
+    def test_an_interpreter_path_with_a_space_and_a_quote_runs(self) -> None:
+        directory = self.root / "a b'c"
+        directory.mkdir()
+        interpreter = directory / "python"
+        interpreter.symlink_to(sys.executable)
+        script = self.fixture(python_launcher.launcher_for(str(interpreter)))
+
+        self.assertEqual(self.run_fixture(script), [str(script), "one", "two words"])
+
+    def test_a_path_python_cannot_read_is_refused(self) -> None:
+        for interpreter in ("/opt/py\\thon", "/opt/py\nthon"):
+            with self.subTest(interpreter=interpreter), self.assertRaises(ValueError):
+                python_launcher.launcher_for(interpreter)
+
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+LINUX_URL = (
+    "https://github.com/astral-sh/python-build-standalone/releases/download/"
+    "20261201/cpython-3.15.3-x86_64-unknown-linux-gnu-install_only.tar.gz"
+)
+LINUX_SHA = "a" * 64
+
+
+def lock_entry(
+    version: str, *, url: str = LINUX_URL, checksum: str = f"sha256:{LINUX_SHA}"
+) -> str:
+    """One [[tools.python]] lock entry, in the shape mise lock writes."""
+
+    return (
+        f'[[tools.python]]\nversion = "{version}"\nbackend = "core:python"\n\n'
+        f'[tools.python."platforms.linux-x64"]\nchecksum = "{checksum}"\nurl = "{url}"\n\n'
+    )
+
+
+class LockedPythonTests(unittest.TestCase):
+    """The image installs the one locked Python that the pin names."""
+
+    def test_an_exact_pin_selects_its_entry(self) -> None:
+        download = mise_python_pin.locked_download(
+            '[tools]\npython = "3.15.3"\n', lock_entry("3.14.9") + lock_entry("3.15.3")
+        )
+
+        self.assertEqual(
+            (download.version, download.url, download.sha256),
+            ("3.15.3", LINUX_URL, LINUX_SHA),
+        )
+
+    def test_a_two_part_pin_selects_its_patch_release(self) -> None:
+        download = mise_python_pin.locked_download(
+            '[tools]\npython = "3.15"\n', lock_entry("3.15.3")
+        )
+
+        self.assertEqual(download.version, "3.15.3")
+
+    def test_an_unrelated_release_is_refused(self) -> None:
+        for pin in ("3.15", "3.1", "3.15.30"):
+            with (
+                self.subTest(pin=pin),
+                self.assertRaisesRegex(mise_python_pin.PinError, "0 entries"),
+            ):
+                mise_python_pin.locked_download(
+                    f'[tools]\npython = "{pin}"\n',
+                    lock_entry("3.150.1") + lock_entry("3.16.0"),
+                )
+
+    def test_two_matching_entries_are_refused(self) -> None:
+        with self.assertRaisesRegex(mise_python_pin.PinError, "2 entries"):
+            mise_python_pin.locked_download(
+                '[tools]\npython = "3.15"\n',
+                lock_entry("3.15.2") + lock_entry("3.15.3"),
+            )
+
+    def test_a_download_outside_the_release_host_or_without_a_sha256_is_refused(
+        self,
+    ) -> None:
+        for entry in (
+            lock_entry("3.15.3", url="https://example.invalid/python.tar.gz"),
+            lock_entry("3.15.3", checksum="sha256:abc"),
+            lock_entry("3.15.3", checksum=f"blake3:{LINUX_SHA}"),
+            lock_entry("3.15.3", url=LINUX_URL + "\\n" + "b" * 64),
+            lock_entry("3.15.3", url=LINUX_URL + " extra"),
+        ):
+            with (
+                self.subTest(entry=entry),
+                self.assertRaisesRegex(mise_python_pin.PinError, "SHA-256"),
+            ):
+                mise_python_pin.locked_download('[tools]\npython = "3.15.3"\n', entry)
+
+    def test_the_tracked_lock_holds_the_tracked_pin(self) -> None:
+        config = (REPOSITORY / "config/mise/config.toml").read_text(encoding="utf-8")
+        lock = (REPOSITORY / "config/mise/mise.lock").read_text(encoding="utf-8")
+
+        download = mise_python_pin.locked_download(config, lock)
+
+        self.assertTrue(
+            mise_python_pin.pin_matches(
+                mise_python_pin.read_pin(config), download.version
+            )
+        )
 
 
 if __name__ == "__main__":

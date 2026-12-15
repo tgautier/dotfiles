@@ -16,8 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Recipes run Python on the interpreter `config/mise/config.toml` pins, through a private `_python` recipe, instead of whichever `python3` comes first on `PATH`. Ruff and ty now target that pin, Python 3.15, instead of 3.9, ty checks both Linux and macOS, and `just lint-python` fails when either target differs from the pin. This fixes `just ci` on macOS, where `os.waitid` does not exist before Python 3.13.
+- Recipes run this repository's Python files on the interpreter `config/mise/config.toml` pins, through a private `_python` recipe, instead of whichever `python3` comes first on `PATH`. Ruff and ty now target that pin, Python 3.15, instead of 3.9, ty checks both Linux and macOS, and `just lint-python` fails when either target differs from the pin. This fixes `just ci` on macOS, where `os.waitid` does not exist before Python 3.13.
 - The Linux setup acceptance container runs on the pinned Python, downloaded from the URL and checksum in `config/mise/mise.lock`, and is built for linux/amd64.
 - An empty signature baseline in the hooks' shared library audits every commit back to the root.
 - Pre-push's signature and history checks ignore local `refs/replace` entries, so they judge the commits a push actually sends.
 - Restart the changelog. Comments, docs and tests no longer cite earlier issue numbers, `.git-blame-ignore-revs`, which named earlier commits, is removed, and so is the README's guide for moving a Linux or WSL machine off Linuxbrew, which no machine still needs and whose rollback named an earlier commit.
+
+### Fixed
+
+- The missing-package warning in `just setup` on Linux passes `-` to `paste`, which BSD `paste` requires, so its fixture test passes on macOS.

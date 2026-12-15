@@ -2,10 +2,12 @@
 # doesn't understand when linting with --shell=bash)
 zsh_excludes := "SC1036,SC1087,SC1090,SC2128,SC2145,SC2154,SC2155,SC2168,SC2179,SC2206,SC2211,SC2296"
 
-# Every recipe runs this repository's Python through `_python`, which execs the
+# Recipes run this repository's Python files through `_python`, which execs the
 # interpreter config/mise/config.toml pins. A bare `python3` would run whichever
 # one comes first on PATH: mise's, Homebrew's, or the system's, which on macOS
-# lacks os.waitid before Python 3.13.
+# lacks os.waitid before Python 3.13. The one bare `python3` left is the README
+# apt-list parser in tests/run-mise-linux.sh: bin/bootstrap-ubuntu runs it
+# before mise is installed, so it must work on Ubuntu's own Python.
 python := quote(just_executable()) + " --justfile " + quote(justfile()) + " _python"
 
 # Run all CI checks
@@ -370,7 +372,7 @@ _linux-apt-base-warn:
         exit 0
     fi
     if [[ -n "$missing" ]]; then
-        echo "setup: missing README step 3 apt packages (install with 'just linux-apt-base'): $(paste -sd ' ' <<<"$missing")" >&2
+        echo "setup: missing README step 3 apt packages (install with 'just linux-apt-base'): $(paste -sd ' ' - <<<"$missing")" >&2
     fi
 
 # Packages listed one per line (# starts a comment) in the private companion's
@@ -1290,8 +1292,9 @@ _mise-bin:
 
 # Run the Python that config/mise/config.toml pins, with the arguments given.
 # mise reads the tracked config from /, as `just setup` does, so a project
-# config under the caller's directory cannot select another version. Fails
-# with a remedy when that version is not installed.
+# config under the caller's directory cannot select another version, and
+# MISE_PYTHON_VERSION, which would override the pin, is cleared. Fails with a
+# remedy when that version is not installed.
 [no-exit-message]
 [positional-arguments]
 [private]
@@ -1300,6 +1303,7 @@ _python *args:
     set -euo pipefail
     mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
     tracked_config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
+    unset MISE_PYTHON_VERSION
     if ! interpreter=$(cd / && MISE_GLOBAL_CONFIG_FILE="$tracked_config" "$mise_bin" which python3) ||
         [[ "$interpreter" != /* || ! -x "$interpreter" ]]; then
         echo "_python: the Python pinned in $tracked_config is not installed; run 'just setup'" >&2

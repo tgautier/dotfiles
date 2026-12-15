@@ -22,6 +22,8 @@ image_name="dotfiles-mise-linux"
 # that follows the "Install essential tools" step, one per line. Fails when the
 # step, its command, or a plausible package name is missing, so a README edit
 # cannot silently shrink the tested prerequisites to nothing.
+# bin/bootstrap-ubuntu calls this before mise exists, so it runs on the system
+# python3, not the pinned one, and must stay valid on Ubuntu's Python.
 apt_packages() {
     python3 -I - "$1" <<'PY'
 import re

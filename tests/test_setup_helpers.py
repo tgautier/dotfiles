@@ -704,7 +704,10 @@ class MiseAndPythonGateTests(unittest.TestCase):
                 printf '%s %s\\n' "$PWD" "${MISE_GLOBAL_CONFIG_FILE-unset}" >> "$FAKE_CONFIGS"
                 case "$*" in
                     *--dry-run*) printf '%s\\n' "$FAKE_PENDING" ;;
-                    "which python3") printf '%s\\n' "$FAKE_PYTHON" ;;
+                    "which python3")
+                        # _python must clear the variable that overrides the pin.
+                        [ -z "${MISE_PYTHON_VERSION+set}" ] || exit 9
+                        printf '%s\\n' "$FAKE_PYTHON" ;;
                     *) exit "$FAKE_LOCK_STATUS" ;;
                 esac
                 """
@@ -843,6 +846,14 @@ class MiseAndPythonGateTests(unittest.TestCase):
             self.configs.read_text(encoding="utf-8").splitlines(),
             [f"/ {tracked}"] * 2,
         )
+
+    def test_lint_python_ignores_a_python_version_override(self) -> None:
+        self.environment["MISE_PYTHON_VERSION"] = "3.12"
+
+        completed = self.run_just("lint-python")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls_made()[:2], ["mise which python3"] * 2)
 
     def test_lint_python_stops_when_the_pinned_python_is_missing(self) -> None:
         self.environment["FAKE_PYTHON"] = ""

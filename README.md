@@ -232,7 +232,7 @@ Or run individual update steps:
 | `just update-rust`          | Update Rust toolchain                                                                 |
 | `just update-lagging-casks` | List auto-updating apps behind the Homebrew tap and offer to upgrade them             |
 
-`just update` runs `update-lagging-casks` last, so the list shows only apps that every upgrade step left behind. It then asks once whether to upgrade them, and the default answer changes nothing. `just lagging-casks` prints the same list without the question. See [Homebrew](docs/homebrew.md#auto-updating-casks-are-left-to-their-own-updaters) for how to read the list.
+`just update` runs `update-lagging-casks` last, so the list shows only apps that every upgrade step left behind. It then asks once whether to upgrade them, and the default answer changes nothing. `just lagging-casks` prints the same list without the question. Likewise, `just mise-outdated` lists the pinned mise tools that have newer releases and changes nothing. See [Homebrew](docs/homebrew.md#auto-updating-casks-are-left-to-their-own-updaters) for how to read the list.
 
 ### Applying config changes
 

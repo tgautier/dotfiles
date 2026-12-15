@@ -1023,7 +1023,7 @@ lint-mise:
     fi
     mv "$work/trimmed" "$work/mise.lock"
     cp "$work/mise.lock" "$work/expected"
-    in_copy() { env -u MISE_LOCKED -u MISE_LOCKED_SCOPES MISE_GLOBAL_CONFIG_FILE="$work/config.toml" "$mise_bin" "$@"; }
+    in_copy() { env -u MISE_LOCKED -u MISE_LOCKED_SCOPES -u MISE_PYTHON_VERSION MISE_GLOBAL_CONFIG_FILE="$work/config.toml" "$mise_bin" "$@"; }
     (cd / && in_copy install python) >/dev/null
     if ! cmp -s "$work/expected" "$work/mise.lock"; then
         echo "lint-mise: a plain mise install rewrote the lock; installs must leave it unchanged" >&2
@@ -1279,6 +1279,18 @@ update-apt:
 update-mas:
     {{ if os() == "macos" { "if command -v mas >/dev/null 2>&1; then mas upgrade; fi" } else { "true" } }}
 
+# Read-only: list the pinned tools with newer releases, for this checkout's
+# config/mise/config.toml, from / like update-mise. MISE_LOCKED=0 because the
+# config's locked mode limits `outdated` to the lock's versions, so it would
+# report every tool up to date. It exits 0 whether or not tools are outdated.
+[doc("List pinned mise tools with newer releases, without changing anything")]
+mise-outdated:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
+    config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
+    (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" outdated)
+
 # `just setup` installs mise once through mise.run and never updates it, so
 # the binary itself is updated here before the tools it manages. roborev is
 # excluded from the bump: a new global version restarts the daemon that every
@@ -1289,9 +1301,9 @@ update-mas:
 # edit.
 # `--exclude` takes one tool per flag, spelled as its config key (the full
 # backend name for roborev); a bare `roborev`, a comma list, or a backend name
-# for a tool keyed by its short name is silently ignored. Both run with
-# MISE_LOCKED=0: under the config's locked mode, `outdated` and `upgrade` see
-# only the locked versions and report everything up to date. An upgrade
+# for a tool keyed by its short name is silently ignored. The upgrade runs with
+# MISE_LOCKED=0, like `mise-outdated`: under the config's locked mode it sees
+# only the locked versions and reports everything up to date. An upgrade
 # records only this machine's platform in config/mise/mise.lock, so
 # `mise-lock` then refreshes every platform the lockfile covers; commit both
 # files together.
@@ -1306,7 +1318,7 @@ update-mise:
     mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
     config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
     "$mise_bin" self-update --yes
-    (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" outdated)
+    {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-outdated
     (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock
 

@@ -232,7 +232,7 @@ Or run individual update steps:
 | `just update-rust`          | Update Rust toolchain                                                                 |
 | `just update-lagging-casks` | List auto-updating apps behind the Homebrew tap and offer to upgrade them             |
 
-`just update` runs `update-lagging-casks` last, so the list shows only apps that every upgrade step left behind. It then asks once whether to upgrade them, and the default answer changes nothing. See [Homebrew](docs/homebrew.md#auto-updating-casks-are-left-to-their-own-updaters) for how to read the list.
+`just update` runs `update-lagging-casks` last, so the list shows only apps that every upgrade step left behind. It then asks once whether to upgrade them, and the default answer changes nothing. `just lagging-casks` prints the same list without the question. See [Homebrew](docs/homebrew.md#auto-updating-casks-are-left-to-their-own-updaters) for how to read the list.
 
 ### Applying config changes
 
@@ -390,7 +390,7 @@ just test-setup-acceptance-linux            # public-only
 just test-setup-acceptance-linux-private    # with private companion
 ```
 
-Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, zsh, and the Python that `config/mise/config.toml` pins, downloaded from the URL `config/mise/mise.lock` records and checked against its SHA-256. The lock records that Python for linux-x64 only, so the image is built and run for linux/amd64, under emulation on an arm64 host. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Docker is the only host dependency.
+Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, zsh, and the Python that `config/mise/config.toml` pins, downloaded from the URL `config/mise/mise.lock` records and checked against its SHA-256. The lock records that Python for linux-x64 only, so the image is built and run for linux/amd64, under emulation on an arm64 host. Source trees enter the container as `git archive` tarballs mounted at runtime; nothing private is baked into an image layer. The container runs on a tmpfs HOME. Besides Docker, the host needs mise and the pinned Python, which `just setup` installs: the image build reads the lock with it.
 
 ### Evidence boundaries
 

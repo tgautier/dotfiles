@@ -62,12 +62,17 @@ make_fixture() {
 }
 
 main() {
-    local script_dir repo_root manifest checker tmp output probe_output venv_site
+    local script_dir repo_root manifest checker tmp output probe_output venv_site python
     script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
     repo_root=$(cd "$script_dir/.." && pwd -P)
     manifest="$repo_root/docs/chezmoi-targets.tsv"
     checker="$script_dir/check-chezmoi-targets"
     [[ -x "$checker" ]] || fail "missing executable parity checker: $checker"
+    # `just test-chezmoi-canary` passes the interpreter `_python` resolves from
+    # the mise pin; the checker runs the private bridge on it.
+    python=${DOTFILES_PYTHON:-}
+    [[ "$python" == /* && -x "$python" ]] ||
+        fail "DOTFILES_PYTHON must name the pinned Python interpreter; run just test-chezmoi-canary"
 
     "$checker" "$repo_root" "$manifest"
 
@@ -109,7 +114,7 @@ PY
     cat > "$tmp/conflicting-pythonpath/shared/chezmoi/check_target_ownership.py" <<'PY'
 print("conflicting shared package ran")
 PY
-    if ! probe_output=$(cd "$tmp/accepting-private" && PYTHONPATH="$tmp/conflicting-pythonpath" python3 -S -B -m shared.chezmoi.check_target_ownership 2>&1); then
+    if ! probe_output=$(cd "$tmp/accepting-private" && PYTHONPATH="$tmp/conflicting-pythonpath" "$python" -S -B -m shared.chezmoi.check_target_ownership 2>&1); then
         printf '%s\n' "$probe_output" >&2
         fail "conflicting Python path fixture could not reach its shadow package"
     fi
@@ -117,7 +122,7 @@ PY
         *'conflicting shared package ran'*) ;;
         *) printf '%s\n' "$probe_output" >&2; fail "conflicting Python path fixture was not load-bearing" ;;
     esac
-    if ! python3 -m venv "$tmp/conflicting-venv"; then
+    if ! "$python" -m venv "$tmp/conflicting-venv"; then
         fail "could not create the conflicting site-package fixture"
     fi
     if ! venv_site=$("$tmp/conflicting-venv/bin/python3" -c 'import sysconfig; print(sysconfig.get_path("purelib"))' 2>&1); then
@@ -142,7 +147,12 @@ PY
         *'conflicting site package ran'*) ;;
         *) printf '%s\n' "$probe_output" >&2; fail "conflicting site-package fixture was not load-bearing" ;;
     esac
-    if ! output=$(cd "$repo_root" && PATH="$tmp/conflicting-venv/bin:$PATH" PYTHONPATH="$tmp/conflicting-pythonpath" DOTFILES_PRIVATE_DIR="$tmp/accepting-private" "$checker" "$repo_root" docs/chezmoi-targets.tsv 2>&1); then
+    # A python3 first on PATH that is not the selected interpreter, as an older
+    # system or Homebrew Python would be, must never run.
+    mkdir -p "$tmp/path-python"
+    printf '#!/bin/sh\necho "PATH python3 ran" >&2\nexit 97\n' > "$tmp/path-python/python3"
+    chmod 0755 "$tmp/path-python/python3"
+    if ! output=$(cd "$repo_root" && PATH="$tmp/path-python:$PATH" DOTFILES_PYTHON="$tmp/conflicting-venv/bin/python3" PYTHONPATH="$tmp/conflicting-pythonpath" DOTFILES_PRIVATE_DIR="$tmp/accepting-private" "$checker" "$repo_root" docs/chezmoi-targets.tsv 2>&1); then
         printf '%s\n' "$output" >&2
         fail "accepting private checker did not preserve the canary"
     fi
@@ -155,8 +165,14 @@ PY
         *'fixture private source accepted'*) printf '%s\n' "$output" >&2; fail "source checker output was exposed" ;;
         *'conflicting shared package ran'*) printf '%s\n' "$output" >&2; fail "Python path shadowed the selected private checker" ;;
         *'conflicting site package ran'*) printf '%s\n' "$output" >&2; fail "Python site-packages shadowed the selected private checker" ;;
+        *'PATH python3 ran'*) printf '%s\n' "$output" >&2; fail "the checker ran the python3 on PATH instead of DOTFILES_PYTHON" ;;
     esac
     [[ ! -e "$tmp/accepting-private/shared/chezmoi/__pycache__" ]] || fail "accepting private checker wrote bytecode into the selected checkout"
+
+    expect_failure 'missing pinned Python' 'DOTFILES_PYTHON must name the pinned Python interpreter' \
+        env -u DOTFILES_PYTHON "$checker" "$repo_root" "$manifest"
+    expect_failure 'relative pinned Python' 'DOTFILES_PYTHON must name the pinned Python interpreter' \
+        env DOTFILES_PYTHON=python3 "$checker" "$repo_root" "$manifest"
 
     mkdir -p "$tmp/stale-private"
     expect_failure 'stale private checkout' 'companion checkout is incompatible' \

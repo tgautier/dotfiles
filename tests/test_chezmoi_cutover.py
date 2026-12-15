@@ -132,6 +132,7 @@ class ChezmoiCutoverTests(unittest.TestCase):
                             "chezmoi": str(Path(shutil.which("chezmoi")).resolve()),
                             "private": os.environ.get("DOTFILES_PRIVATE_DIR"),
                             "public": os.environ.get("DOTFILES_DIR"),
+                            "python": os.environ.get("DOTFILES_PYTHON"),
                         },
                         sort_keys=True,
                     ),
@@ -239,6 +240,7 @@ class ChezmoiCutoverTests(unittest.TestCase):
                 "FAKE_DESCENDANT_PID": str(self.descendant_pid),
                 "CHEZMOI_CONFIG_FILE": str(self.root / "foreign-config"),
                 "DOTFILES_DIR": str(self.root / "foreign-public"),
+                "DOTFILES_PYTHON": str(self.root / "foreign-interpreter"),
                 "GIT_DIR": str(self.root / "foreign-git-dir"),
                 "PYTHONPATH": str(self.root / "foreign-python"),
             }
@@ -308,6 +310,9 @@ class ChezmoiCutoverTests(unittest.TestCase):
         self.assertEqual(parity["chezmoi"], str(self.fake_chezmoi.resolve()))
         self.assertEqual(parity["private"], str(CUTOVER.lexical_absolute(self.private)))
         self.assertEqual(parity["public"], str(self.public.resolve()))
+        # The operator was started with sys.executable, and the checker must
+        # get that interpreter rather than the inherited foreign value.
+        self.assertEqual(parity["python"], sys.executable)
         applies = [
             record
             for record in self._records()

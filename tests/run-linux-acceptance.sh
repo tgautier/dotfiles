@@ -24,7 +24,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-bash "$script_dir/build-setup-acceptance-image.sh" "$image_name"
+# The image carries the Python that HEAD pins, the revision archived below.
+bash "$script_dir/build-setup-acceptance-image.sh" "$image_name" HEAD
 
 git -C "$public_dir" archive --format=tar --output="$staging/public.tar" HEAD
 

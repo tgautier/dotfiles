@@ -142,6 +142,10 @@ chezmoi-apply-dry-run:
 
 [doc("Render the chezmoi canary in an isolated HOME and verify source equivalence plus idempotence")]
 test-chezmoi-canary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    DOTFILES_PYTHON=$({{ python }} -c 'import sys; print(sys.executable)')
+    export DOTFILES_PYTHON
     ./tests/test-chezmoi-canary
 
 [doc("Fixture-test the WSL op wrapper for the WinGet 1Password CLI")]
@@ -1206,6 +1210,11 @@ update-brew:
 [doc("List auto-updating apps behind the Homebrew tap and offer to upgrade them")]
 update-lagging-casks:
     {{ python }} bin/brew-lagging-casks --offer-upgrade
+
+# The same report without the upgrade question; it changes nothing.
+[doc("List auto-updating apps behind the Homebrew tap without offering to upgrade")]
+lagging-casks:
+    {{ python }} bin/brew-lagging-casks
 
 # Install any missing README step 3 packages, then upgrade apt packages, the
 # 1Password and Docker repos included (no-op off Linux). linux-apt-base runs

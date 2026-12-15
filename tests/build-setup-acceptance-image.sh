@@ -3,23 +3,39 @@ set -euo pipefail
 
 # Build the setup-acceptance image that tests/run-linux-acceptance.sh and
 # tests/run-zsh-linux.sh run. The image carries the Python that
-# config/mise/config.toml pins, downloaded from the URL config/mise/mise.lock
-# records for linux-x64 and checked against its SHA-256. The lock records no
-# other Linux platform, so the image is built for linux/amd64; callers run it
-# with the same --platform.
+# config/mise/config.toml pins in REV, downloaded from the URL
+# config/mise/mise.lock in REV records for linux-x64 and checked against its
+# SHA-256. REV is the commit or tree the caller archives into the container,
+# so the image's Python is the one that revision pins, whatever the working
+# tree holds. The lock records no other Linux platform, so the image is built
+# for linux/amd64; callers run it with the same --platform.
 #
-# Usage: build-setup-acceptance-image.sh IMAGE_NAME
+# Usage: build-setup-acceptance-image.sh IMAGE_NAME REV
 # JUST names the just binary that runs this repository's `_python` recipe,
 # which reads the lock with the pinned interpreter; the recipes set it.
 
-if [[ $# -ne 1 || -z "$1" ]]; then
-    echo "usage: build-setup-acceptance-image.sh IMAGE_NAME" >&2
+if [[ $# -ne 2 || -z "$1" || -z "$2" ]]; then
+    echo "usage: build-setup-acceptance-image.sh IMAGE_NAME REV" >&2
     exit 64
 fi
 image_name=$1
+rev=$2
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 public_dir="$(cd "$script_dir/.." && pwd)"
 just_bin="${JUST:?JUST must name the just binary; run this through a just recipe}"
+
+pins="$(mktemp -d)"
+cleanup() {
+    rm -rf "${pins:-}"
+}
+trap cleanup EXIT
+for file in config.toml mise.lock; do
+    # audit-ok(git-c-without-env-unset-in-hook-context): reads REV's blobs from this repository's object store; a hook's GIT_DIR names this same repository.
+    if ! git -C "$public_dir" show "$rev:config/mise/$file" >"$pins/$file"; then
+        echo "build-setup-acceptance-image: cannot read config/mise/$file from $rev" >&2
+        exit 1
+    fi
+done
 
 # Prints the archive URL, then its SHA-256, for the pinned Python on linux-x64.
 if ! locked=$("$just_bin" --justfile "$public_dir/Justfile" _python -I -c '
@@ -42,7 +58,7 @@ if not url.startswith(prefix) or re.fullmatch(r"sha256:[0-9a-f]{64}", checksum) 
     sys.exit(f"{lock} has no linux-x64 download with a SHA-256 for Python {pin}")
 print(url)
 print(checksum.removeprefix("sha256:"))
-' "$public_dir/config/mise/config.toml" "$public_dir/config/mise/mise.lock"); then
+' "$pins/config.toml" "$pins/mise.lock"); then
     echo "build-setup-acceptance-image: cannot read the pinned Python from config/mise/mise.lock" >&2
     exit 1
 fi

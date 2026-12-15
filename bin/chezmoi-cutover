@@ -728,9 +728,14 @@ def run_parity_check(
     """Validate the current public and optional private ownership contracts."""
 
     checker = require_regular_file(checker, label="chezmoi parity checker")
+    if not Path(sys.executable).is_absolute():
+        raise CutoverError("cannot name this interpreter for the chezmoi parity check")
     environment = command_environment(home)
     environment["DOTFILES_DIR"] = str(public)
     environment["DOTFILES_PRIVATE_DIR"] = str(private)
+    # The checker runs the private bridge on this interpreter, the one
+    # `just link` resolved from the mise pin, never a python3 found on PATH.
+    environment["DOTFILES_PYTHON"] = sys.executable
     print("==> isolated public/private chezmoi parity check", file=sys.stderr)
     try:
         with tempfile.TemporaryDirectory(prefix="chezmoi-link-tools-") as temporary:

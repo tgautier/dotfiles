@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -616,6 +617,25 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def require_pinned_interpreter(public: Path) -> None:
+    """Refuse to run on a Python other than the one the tested tree pins.
+
+    The fake mise answers `which python3` with this interpreter, so a mismatch
+    would test the recipes on a Python the checkout does not pin.
+    """
+
+    config = public / "config/mise/config.toml"
+    try:
+        pin = tomllib.loads(config.read_text(encoding="utf-8"))["tools"]["python"]
+    except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+        raise AcceptanceError(f"{config} pins no Python: {exc}") from exc
+    if not isinstance(pin, str):
+        raise AcceptanceError(f"{config} pins Python as {pin!r}, not a version")
+    running = ".".join(str(part) for part in sys.version_info[:3])
+    if running != pin and not running.startswith(f"{pin}."):
+        raise AcceptanceError(f"running on Python {running}, but {config} pins {pin}")
+
+
 def main() -> int:
     """Run the platform's public-only and optional companion acceptance matrix."""
 
@@ -623,6 +643,7 @@ def main() -> int:
     try:
         public_source = arguments.public_source.resolve(strict=True)
         require_clean_repository(public_source, label="public")
+        require_pinned_interpreter(public_source)
         private_source = None
         if arguments.private_source is not None:
             private_source = arguments.private_source.resolve(strict=True)

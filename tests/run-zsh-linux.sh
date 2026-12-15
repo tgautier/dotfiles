@@ -87,7 +87,8 @@ command -v python3
 SH
 chmod 0755 "$staging/mise-stub/mise"
 
-bash "$script_dir/build-setup-acceptance-image.sh" "$image_name"
+# The image carries the Python that $rev pins, the revision archived above.
+bash "$script_dir/build-setup-acceptance-image.sh" "$image_name" "$rev"
 
 docker run --rm \
     --platform linux/amd64 \

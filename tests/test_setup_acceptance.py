@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -106,6 +107,59 @@ class DedicatedTargetTests(unittest.TestCase):
         )
 
         self.assertEqual(targets, {self.home / "installed-file"})
+
+
+class PinnedInterpreterTests(unittest.TestCase):
+    """The harness runs only on the Python its tested tree pins."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.public = Path(temporary.name)
+        (self.public / "config/mise").mkdir(parents=True)
+
+    def pin(self, text: str) -> None:
+        (self.public / "config/mise/config.toml").write_text(text, encoding="utf-8")
+
+    def test_the_running_version_passes(self) -> None:
+        major, minor, micro = sys.version_info[:3]
+        self.pin(f'[tools]\npython = "{major}.{minor}.{micro}"\n')
+
+        acceptance.require_pinned_interpreter(self.public)
+
+    def test_a_two_part_pin_matching_the_running_version_passes(self) -> None:
+        major, minor = sys.version_info[:2]
+        self.pin(f'[tools]\npython = "{major}.{minor}"\n')
+
+        acceptance.require_pinned_interpreter(self.public)
+
+    def test_another_version_fails(self) -> None:
+        self.pin('[tools]\npython = "3.9.6"\n')
+
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "pins 3.9.6"):
+            acceptance.require_pinned_interpreter(self.public)
+
+    def test_a_shared_prefix_is_not_a_match(self) -> None:
+        # 3.1 is a string prefix of 3.15.3 but a different version.
+        major, minor = sys.version_info[:2]
+        self.pin(f'[tools]\npython = "{major}.{str(minor)[0]}"\n')
+        if str(minor)[0] == str(minor):
+            self.skipTest("the running minor version has one digit")
+
+        with self.assertRaises(acceptance.AcceptanceError):
+            acceptance.require_pinned_interpreter(self.public)
+
+    def test_a_missing_pin_fails(self) -> None:
+        self.pin('[tools]\nnode = "24"\n')
+
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "pins no Python"):
+            acceptance.require_pinned_interpreter(self.public)
+
+    def test_a_non_string_pin_fails(self) -> None:
+        self.pin("[tools]\npython = 3.15\n")
+
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "not a version"):
+            acceptance.require_pinned_interpreter(self.public)
 
 
 if __name__ == "__main__":

@@ -990,8 +990,8 @@ lint-brewfile:
 # to its lock for the global scope only: installs then never rewrite
 # config/mise/mise.lock. MISE_LOCKED and MISE_LOCKED_SCOPES are dropped so an
 # override in the caller's environment cannot hide a missing setting. Then it
-# proves both behaviours on a copy of the config and lock, offline because
-# every recipe already needs the pinned Python installed: a plain install
+# proves both behaviours on a copy of the config and lock, using the pinned
+# Python, which it requires installed so nothing is downloaded: a plain install
 # leaves a lock missing another platform's Python entry byte-identical (the
 # default mode writes that entry back), and a project pinning Python still
 # resolves it with no project lock (a locked project scope refuses it).
@@ -1006,6 +1006,15 @@ lint-mise:
     scopes=$(read_setting locked_scopes)
     if [[ "$locked" != true || "$scopes" != '["global"]' ]]; then
         echo "lint-mise: $config must set locked = true and locked_scopes = [\"global\"]; mise reads locked=$locked locked_scopes=$scopes" >&2
+        exit 1
+    fi
+    # The TOML-aware pin reader, run through _python, which first fails with
+    # the 'run just setup' remedy when the pinned Python is not installed, so
+    # the probes below never download one. Any valid spelling of the pin works.
+    pin_entry=$({{ python }} {{ quote(dotfiles_dir / "tests/mise_python_pin.py") }} "$config" {{ quote(dotfiles_dir / "config/mise/mise.lock") }})
+    pin=${pin_entry%%$'\n'*}
+    if [[ -z "$pin" ]]; then
+        echo "lint-mise: could not read the python pin from $config" >&2
         exit 1
     fi
     work=$(mktemp -d)
@@ -1027,13 +1036,6 @@ lint-mise:
     (cd / && in_copy install python) >/dev/null
     if ! cmp -s "$work/expected" "$work/mise.lock"; then
         echo "lint-mise: a plain mise install rewrote the lock; installs must leave it unchanged" >&2
-        exit 1
-    fi
-    # The TOML-aware pin reader, so any valid spelling of the pin is honoured.
-    pin_entry=$({{ python }} {{ quote(dotfiles_dir / "tests/mise_python_pin.py") }} "$config" {{ quote(dotfiles_dir / "config/mise/mise.lock") }})
-    pin=${pin_entry%%$'\n'*}
-    if [[ -z "$pin" ]]; then
-        echo "lint-mise: could not read the python pin from $config" >&2
         exit 1
     fi
     mkdir "$work/project"

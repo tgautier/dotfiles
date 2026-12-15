@@ -1658,14 +1658,14 @@ test-zsh-linux:
     JUST={{ quote(just_executable()) }} bash tests/run-zsh-linux.sh
 
 # Shell config is usually edited and tried on macOS, so this runs test-zsh-linux
-# whenever the branch changes a zsh startup file, its chezmoi entry, or the
-# test. Any other branch skips it and says so. Docker must be running when it
+# whenever the branch changes a zsh startup file, its chezmoi entry, the test,
+# or the Python pin its image installs. Any other branch skips it and says so. Docker must be running when it
 # triggers; a missing daemon fails the gate instead of skipping it.
-[doc("Run test-zsh-linux when the branch changes a zsh startup file or the test")]
+[doc("Run test-zsh-linux when the branch changes a zsh startup file, the test, or the Python pin")]
 test-zsh-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
-    watched=(zshenv zprofile zshrc zlogin zsh home/dot_zshenv home/dot_zprofile home/dot_zshrc home/dot_zlogin home/dot_zsh tests/run-zsh-linux.sh tests/setup-acceptance.Dockerfile tests/build-setup-acceptance-image.sh)
+    watched=(zshenv zprofile zshrc zlogin zsh home/dot_zshenv home/dot_zprofile home/dot_zshrc home/dot_zlogin home/dot_zsh tests/run-zsh-linux.sh tests/setup-acceptance.Dockerfile tests/build-setup-acceptance-image.sh tests/mise_python_pin.py config/mise/config.toml config/mise/mise.lock)
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-zsh-linux: no merge base with origin/main; running the full test"
         JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh

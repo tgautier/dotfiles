@@ -275,6 +275,17 @@ class LockedPythonTests(unittest.TestCase):
                     lock_entry("3.150.1") + lock_entry("3.16.0"),
                 )
 
+    def test_an_exact_pin_does_not_match_a_longer_version(self) -> None:
+        config = '[tools]\npython = "3.15.3"\n'
+        with self.assertRaisesRegex(mise_python_pin.PinError, "0 entries"):
+            mise_python_pin.locked_download(config, lock_entry("3.15.3.1"))
+
+        download = mise_python_pin.locked_download(
+            config, lock_entry("3.15.3.1") + lock_entry("3.15.3")
+        )
+
+        self.assertEqual(download.version, "3.15.3")
+
     def test_two_matching_entries_are_refused(self) -> None:
         with self.assertRaisesRegex(mise_python_pin.PinError, "2 entries"):
             mise_python_pin.locked_download(

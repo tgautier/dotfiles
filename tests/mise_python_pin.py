@@ -41,9 +41,16 @@ class LockedDownload:
 
 
 def pin_matches(pin: str, version: str) -> bool:
-    """Return whether VERSION satisfies the mise pin PIN."""
+    """Return whether VERSION satisfies the mise pin PIN.
 
-    return version == pin or version.startswith(f"{pin}.")
+    A full major.minor.patch pin names one release exactly. A shorter pin
+    such as 3.15 is a prefix of whole components, so it matches 3.15.3 but
+    not 3.150.1.
+    """
+
+    if version == pin:
+        return True
+    return pin.count(".") < 2 and version.startswith(f"{pin}.")
 
 
 def read_pin(config_text: str) -> str:

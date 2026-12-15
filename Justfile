@@ -989,7 +989,12 @@ lint-brewfile:
 # Validate mise config, and check that mise reads the tracked config as locked
 # to its lock for the global scope only: installs then never rewrite
 # config/mise/mise.lock. MISE_LOCKED and MISE_LOCKED_SCOPES are dropped so an
-# override in the caller's environment cannot hide a missing setting.
+# override in the caller's environment cannot hide a missing setting. Then it
+# proves both behaviours on a copy of the config and lock, offline because
+# every recipe already needs the pinned Python installed: a plain install
+# leaves a lock missing another platform's Python entry byte-identical (the
+# default mode writes that entry back), and a project pinning Python still
+# resolves it with no project lock (a locked project scope refuses it).
 lint-mise:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1003,7 +1008,35 @@ lint-mise:
         echo "lint-mise: $config must set locked = true and locked_scopes = [\"global\"]; mise reads locked=$locked locked_scopes=$scopes" >&2
         exit 1
     fi
-    echo "lint-mise: installs resolve from the lock and leave it unchanged"
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cp "$config" {{ quote(dotfiles_dir / "config/mise/mise.lock") }} "$work/"
+    case "$(uname -s)-$(uname -m)" in
+        Linux-aarch64 | Linux-arm64) other=linux-x64 ;;
+        *) other=linux-arm64 ;;
+    esac
+    header="[tools.python.\"platforms.$other\"]"
+    awk -v header="$header" '$0 == header { skip = 1 } skip && /^$/ { skip = 0; next } !skip' "$work/mise.lock" > "$work/trimmed"
+    if grep -qxF "$header" "$work/trimmed" || ! grep -qxF "$header" "$work/mise.lock"; then
+        echo "lint-mise: could not remove $header from the lock copy" >&2
+        exit 1
+    fi
+    mv "$work/trimmed" "$work/mise.lock"
+    cp "$work/mise.lock" "$work/expected"
+    in_copy() { env -u MISE_LOCKED -u MISE_LOCKED_SCOPES MISE_GLOBAL_CONFIG_FILE="$work/config.toml" "$mise_bin" "$@"; }
+    (cd / && in_copy install python) >/dev/null
+    if ! cmp -s "$work/expected" "$work/mise.lock"; then
+        echo "lint-mise: a plain mise install rewrote the lock; installs must leave it unchanged" >&2
+        exit 1
+    fi
+    pin=$(sed -n 's/^python = "\(.*\)"$/\1/p' "$config")
+    mkdir "$work/project"
+    printf '[tools]\npython = "%s"\n' "$pin" > "$work/project/mise.toml"
+    if ! (cd "$work/project" && MISE_TRUSTED_CONFIG_PATHS="$work/project" in_copy which python) >/dev/null; then
+        echo "lint-mise: a project pinning python $pin no longer resolves; locked mode must cover the global scope only" >&2
+        exit 1
+    fi
+    echo "lint-mise: installs resolve from the lock and leave it unchanged; project tools stay unlocked"
 
 # Reject secret-shaped content in the mise config. This file is deployed as a
 # SYMLINK into this public checkout (see docs/chezmoi-targets.tsv), so mise

@@ -248,7 +248,7 @@ The `cd` matters: `~/.justfile` is a symlink to the private repo's justfile, so
 
 `just setup` also runs the same refresh, but it is the whole bootstrap. Use `just link` for config deployment alone.
 
-One target needs no refresh at all. `~/.config/mise/config.toml` is deployed as a symlink to the tracked `config/mise/config.toml`, because mise rewrites its own config: `just update-mise` runs `mise upgrade --bump`, and `mise use` and `mise settings set` write there too. Those edits land in the checkout, so `git status` shows them and the only step is to commit. Deploying it as a copy is what once broke `just setup`. `config/mise/mise.lock` is deployed the same way, but installs never rewrite it: the config sets `locked = true` for its global scope, so installs resolve every tool from the lock and leave it unchanged, and `just lint-mise` checks that mise reads it that way. Only `just update-mise`, whose upgrade records this machine's entries, and `just mise-lock`, which refreshes every platform, write the lock. A version named on the command line stays locked in every scope, so `mise x tool@1.2.3` for a version the lock does not hold needs `MISE_LOCKED=0`. After editing a pin by hand, run `just mise-lock` to record its checksums for every platform the lockfile covers, and commit both files.
+One target needs no refresh at all. `~/.config/mise/config.toml` is deployed as a symlink to the tracked `config/mise/config.toml`, because mise rewrites its own config: `just update-mise` runs `mise upgrade --bump`, and `mise use` and `mise settings set` write there too. Those edits land in the checkout, so `git status` shows them and the only step is to commit. Deploying it as a copy is what once broke `just setup`. `config/mise/mise.lock` is deployed the same way, but installs never rewrite it: the config sets `locked = true` for its global scope, so installs resolve every tool from the lock and leave it unchanged, and `just lint-mise` checks that mise reads it that way, that a plain install leaves a copy of the lock unchanged, and that a project's own pins still resolve. Only `just update-mise`, whose upgrade records this machine's entries, and `just mise-lock`, which refreshes every platform, write the lock. A version named on the command line stays locked in every scope, so `mise x tool@1.2.3` for a version the lock does not hold needs `MISE_LOCKED=0`. After editing a pin by hand, run `just mise-lock` to record its checksums for every platform the lockfile covers, and commit both files.
 
 The recipe first runs the public/private ownership and source parity check in isolation, then applies the public and private chezmoi sources twice and invokes the private dedicated-owner aggregate when that checkout exists. Chezmoi enables conflict errors, so a modified or pre-existing managed file stops the refresh instead of being overwritten. Empty status, diff, and dry-run state after each pass proves idempotence.
 
@@ -470,7 +470,7 @@ Individual targets:
 | `just lint-markdown` | markdownlint-cli2 |
 | `just lint-changelog` | Reject duplicate subheadings within any CHANGELOG date section |
 | `just lint-brewfile` | Ruby syntax check on Brewfiles |
-| `just lint-mise` | Validate mise config |
+| `just lint-mise` | Validate mise config and prove installs leave `mise.lock` unchanged |
 | `just lint-just` | Check in-body `just <recipe>` calls resolve |
 | `just lint-cleanup-symlinks` | Fixture-test the stale-symlink scanner |
 | `just test-private-chezmoi-bridge` | Fixture-test bounded companion checks and output withholding |

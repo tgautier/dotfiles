@@ -404,10 +404,4 @@ A warning like `failed to update python-build repo ... 'origin' does not
 appear to be a git repository` in `update-mise` is self-healing — mise reclones
 the cached pyenv checkout in the same run and continues.
 
-To confirm, re-run `mise outdated` on its own and check that the warning does
-not recur. Use `mise outdated`, not `just update-mise`: the recipe also updates
-mise itself and runs `mise upgrade --bump`, which upgrades tools and rewrites
-the version pins — far
-more than a diagnostic should do. Judge by the warning text, not the exit
-code: `mise outdated` exits 0 whether or not tools are outdated, which is
-exactly why the recipe can run it first under just's fail-fast.
+To confirm, run `cd / && MISE_LOCKED=0 mise outdated` and check that the warning does not recur. That is the lookup `just update-mise` makes: from `/`, so only the deployed global config applies, and with `MISE_LOCKED=0`, because the config's locked mode limits `mise outdated` to the lock's versions, so it reports every tool up to date without the version lookup that printed the warning. Use it rather than `just update-mise`: the recipe also updates mise itself and runs `mise upgrade --bump`, which upgrades tools and rewrites the version pins, far more than a diagnostic should do. Judge by the warning text, not the exit code: `mise outdated` exits 0 whether or not tools are outdated, which is exactly why the recipe can run it first under just's fail-fast.

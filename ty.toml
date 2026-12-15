@@ -1,0 +1,9 @@
+# ty type-checks this repository's Python. `just lint-python` passes the
+# files explicitly. 3.9 is the oldest interpreter that runs them: a Mac's
+# system python3 without mise.
+[environment]
+python-version = "3.9"
+
+[rules]
+# Deprecations are findings to fix, not warnings to scroll past.
+deprecated = "error"

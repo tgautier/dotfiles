@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""Back up a GitHub repository's Git data and tracker metadata to a new folder.
+
+The folder holds a mirror clone, a `git bundle --all`, and JSON exports of the
+repository settings, default-branch protection, rulesets, Actions permissions,
+issues, pull requests, comments, reviews, labels, milestones, and the owner's
+project items that belong to the repository. It is built under a `.partial`
+name and renamed only after these checks pass: the bundle verifies, its refs
+equal the remote's both before and after the tracker export, every exported
+list holds distinct records whose count matches a total GitHub reports
+separately, and no path in it is readable by group or other. A folder without
+the `.partial` suffix therefore passed every check.
+
+GitHub offers no snapshot of its tracker, so each list is complete when it is
+read but the lists are read minutes apart. An edit made meanwhile, such as a
+comment moved between issues or a new default branch, can leave two exports
+disagreeing. Run the backup while nobody is changing the repository.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+# Kept apart from the docstring, which `python3 -OO` strips.
+DESCRIPTION = "Back up a GitHub repository's Git data and tracker metadata."
+COMMAND_TIMEOUT_SECONDS = 900
+REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+# Every inherited GIT_ variable is dropped except these transport settings, so
+# an inherited GIT_DIR (as in a Git hook) cannot redirect a backup command.
+KEPT_GIT_VARIABLES = frozenset({"GIT_SSH", "GIT_SSH_COMMAND"})
+REVIEW_PAGE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        totalCount
+        nodes { id comments { totalCount } }
+      }
+    }
+  }
+}
+"""
+REVIEW_TOTALS_QUERY = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 50, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        reviews(first: 100) { totalCount nodes { id comments { totalCount } } }
+      }
+    }
+  }
+}
+"""
+TOTALS_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    issues { totalCount }
+    pullRequests { totalCount }
+    labels { totalCount }
+    milestones { totalCount }
+    rulesets(includeParents: true) { totalCount }
+    defaultBranchRef { name }
+  }
+}
+"""
+
+
+class BackupError(Exception):
+    """A backup step failed; the message says which and why."""
+
+
+@dataclass(frozen=True)
+class Tools:
+    """Command prefixes, so tests can point `gh` at a fake."""
+
+    git: tuple[str, ...] = ("git",)
+    gh: tuple[str, ...] = ("gh",)
+
+
+def command_environment() -> dict[str, str]:
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("GIT_") or name in KEPT_GIT_VARIABLES
+    }
+
+
+def run(argv: Sequence[str], cwd: Path | None = None) -> str:
+    try:
+        result = subprocess.run(
+            list(argv),
+            cwd=cwd,
+            env=command_environment(),
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise BackupError(f"cannot run {argv[0]}: {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise BackupError(
+            f"{' '.join(argv)} timed out after {COMMAND_TIMEOUT_SECONDS}s"
+        ) from exc
+    if result.returncode != 0:
+        raise BackupError(
+            f"{' '.join(argv)} failed with exit {result.returncode}: {result.stderr.strip()}"
+        )
+    return result.stdout
+
+
+def gh_json(tools: Tools, *arguments: str) -> object:
+    output = run([*tools.gh, *arguments])
+    try:
+        return json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise BackupError(f"gh {' '.join(arguments)} returned invalid JSON") from exc
+
+
+def gh_object(tools: Tools, *arguments: str) -> dict[str, Any]:
+    value = gh_json(tools, *arguments)
+    if not isinstance(value, dict):
+        raise BackupError(f"gh {' '.join(arguments)} did not return an object")
+    return value
+
+
+def api_list(tools: Tools, path: str) -> list[Any]:
+    """Return every item of a paginated REST collection."""
+
+    pages = gh_json(tools, "api", "--paginate", "--slurp", path)
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise BackupError(f"{path} did not return a list of pages")
+    return [item for page in pages for item in page]
+
+
+def api_object(tools: Tools, path: str) -> dict[str, Any]:
+    return gh_object(tools, "api", path)
+
+
+def resolve_repo(tools: Tools, repo: str | None) -> tuple[str, str]:
+    """Return the repository's owner/name and SSH URL."""
+
+    arguments = ["repo", "view", "--json", "nameWithOwner,sshUrl"]
+    if repo is not None:
+        arguments.insert(2, repo)
+    view = gh_object(tools, *arguments)
+    name = view.get("nameWithOwner")
+    url = view.get("sshUrl")
+    if not isinstance(name, str) or not REPO_RE.match(name) or not isinstance(url, str):
+        raise BackupError("gh repo view did not return a repository name and SSH URL")
+    return name, url
+
+
+def is_inside(path: Path, boundary: Path) -> bool:
+    """Return whether path is boundary or below it, by name or by identity.
+
+    The device and inode comparison catches an alias the names miss, such as
+    another capitalisation of the boundary on a case-insensitive filesystem.
+    """
+
+    if path == boundary or boundary in path.parents:
+        return True
+    try:
+        target = boundary.stat()
+    except FileNotFoundError:
+        return False
+    for candidate in (path, *path.parents):
+        try:
+            found = candidate.stat()
+        except FileNotFoundError:
+            continue
+        if (found.st_dev, found.st_ino) == (target.st_dev, target.st_ino):
+            return True
+    return False
+
+
+def make_staging(
+    dest_root: Path, name: str, now: datetime.datetime, excluded: Sequence[Path]
+) -> tuple[Path, Path]:
+    """Create a fresh 0700 staging folder and return it with its final path."""
+
+    root = dest_root.expanduser().resolve()
+    for path in excluded:
+        boundary = path.expanduser().resolve()
+        if is_inside(root, boundary):
+            raise BackupError(f"backup root {root} is inside {boundary}")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    final = root / f"{name}-{now.strftime('%Y%m%dT%H%M%SZ')}"
+    staging = final.with_name(f"{final.name}.partial")
+    ensure_absent(final)
+    ensure_absent(staging)
+    staging.mkdir(mode=0o700)
+    return staging, final
+
+
+def ensure_absent(path: Path) -> None:
+    if path.is_symlink() or path.exists():
+        raise BackupError(f"refusing to reuse existing backup path {path}")
+
+
+def write_json(path: Path, value: object) -> None:
+    path.write_text(
+        json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def parse_refs(text: str) -> dict[str, str]:
+    """Map ref names to object ids from ls-remote or bundle list-heads output."""
+
+    refs: dict[str, str] = {}
+    for line in text.splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) != 2:
+            raise BackupError(f"unexpected ref line: {line!r}")
+        object_id, name = parts
+        if name != "HEAD":
+            refs[name] = object_id
+    return refs
+
+
+def backup_git(tools: Tools, remote: str, staging: Path) -> dict[str, str]:
+    """Mirror and bundle the remote; return the bundle's refs."""
+
+    mirror = staging / "mirror.git"
+    bundle = staging / "repo.bundle"
+    # --no-local copies objects even from a local path instead of hard-linking
+    # them, so the backup never shares an inode, or its mode, with the source.
+    run([*tools.git, "clone", "--quiet", "--mirror", "--no-local", remote, str(mirror)])
+    run(
+        [
+            *tools.git,
+            "-C",
+            str(mirror),
+            "bundle",
+            "create",
+            "--quiet",
+            str(bundle),
+            "--all",
+        ]
+    )
+    # verify needs a repository; the mirror is the one this bundle came from.
+    run([*tools.git, "-C", str(mirror), "bundle", "verify", "--quiet", str(bundle)])
+    bundle_refs = parse_refs(run([*tools.git, "bundle", "list-heads", str(bundle)]))
+    check_remote_refs(tools, remote, bundle_refs)
+    return bundle_refs
+
+
+def check_remote_refs(tools: Tools, remote: str, bundle_refs: dict[str, str]) -> None:
+    """Fail unless the remote's refs still equal the bundle's."""
+
+    # --refs leaves out the peeled ^{} lines of annotated tags, which a bundle
+    # does not list.
+    remote_refs = parse_refs(run([*tools.git, "ls-remote", "--refs", remote]))
+    if not remote_refs:
+        raise BackupError(f"{remote} has no refs to back up")
+    if remote_refs != bundle_refs:
+        changed = sorted(set(remote_refs.items()) ^ set(bundle_refs.items()))
+        names = ", ".join(sorted({name for name, _ in changed}))
+        raise BackupError(
+            f"bundle refs differ from the remote ({names}); the remote changed during the backup, run it again"
+        )
+
+
+def project_items(tools: Tools, repo: str) -> list[dict[str, Any]]:
+    """Return the owner's projects with their fields and this repo's items."""
+
+    owner = repo.split("/", 1)[0]
+    listing = gh_object(
+        tools,
+        "project",
+        "list",
+        "--owner",
+        owner,
+        "--closed",
+        "--format",
+        "json",
+        "--limit",
+        "1000",
+    )
+    projects = listing.get("projects")
+    if not isinstance(projects, list) or listing.get("totalCount") != len(projects):
+        raise BackupError(f"could not list every project of {owner}")
+    check_unique(f"project list of {owner}", projects, "number")
+    kept: list[dict[str, Any]] = []
+    for project in projects:
+        if not isinstance(project, dict) or not isinstance(project.get("number"), int):
+            raise BackupError(f"project list of {owner} has an entry without a number")
+        number = str(project["number"])
+        found = gh_object(
+            tools,
+            "project",
+            "item-list",
+            number,
+            "--owner",
+            owner,
+            "--format",
+            "json",
+            "--limit",
+            "10000",
+        )
+        items = found.get("items")
+        if not isinstance(items, list) or found.get("totalCount") != len(items):
+            raise BackupError(f"could not list every item of project {number}")
+        check_unique(f"item list of project {number}", items, "id")
+        mine = [
+            item
+            for item in items
+            if isinstance(item, dict)
+            and isinstance(item.get("content"), dict)
+            and item["content"].get("repository") == repo
+        ]
+        if not mine:
+            continue
+        listed = gh_object(
+            tools,
+            "project",
+            "field-list",
+            number,
+            "--owner",
+            owner,
+            "--format",
+            "json",
+            "--limit",
+            "1000",
+        )
+        fields = listed.get("fields")
+        if not isinstance(fields, list) or listed.get("totalCount") != len(fields):
+            raise BackupError(f"could not list every field of project {number}")
+        check_unique(f"field list of project {number}", fields, "id")
+        kept.append(
+            {
+                "number": project["number"],
+                "title": project.get("title"),
+                "fields": fields,
+                "items": mine,
+            }
+        )
+    return kept
+
+
+def backup_metadata(tools: Tools, repo: str, staging: Path) -> dict[str, int]:
+    """Export the tracker and settings; return the checked counts."""
+
+    owner, name = repo.split("/", 1)
+    totals = gh_object(
+        tools,
+        "api",
+        "graphql",
+        "-f",
+        f"query={TOTALS_QUERY}",
+        "-f",
+        f"owner={owner}",
+        "-f",
+        f"name={name}",
+    )
+    try:
+        repository = totals["data"]["repository"]
+        expected = {
+            "issues": repository["issues"]["totalCount"],
+            "pull_requests": repository["pullRequests"]["totalCount"],
+            "labels": repository["labels"]["totalCount"],
+            "milestones": repository["milestones"]["totalCount"],
+        }
+        ruleset_total = repository["rulesets"]["totalCount"]
+        default_ref = repository["defaultBranchRef"]
+    except (KeyError, TypeError) as exc:
+        raise BackupError(f"GitHub returned no totals for {repo}") from exc
+
+    base = f"repos/{repo}"
+    issues_and_pulls = api_list(tools, f"{base}/issues?state=all&per_page=100")
+    pulls = api_list(tools, f"{base}/pulls?state=all&per_page=100")
+    # Checked before anything indexes them by number.
+    check_unique("issue list", issues_and_pulls, "number")
+    check_unique("pull request list", pulls, "number")
+    labels = api_list(tools, f"{base}/labels?per_page=100")
+    milestones = api_list(tools, f"{base}/milestones?state=all&per_page=100")
+    reviews = {
+        str(pull["number"]): api_list(
+            tools, f"{base}/pulls/{pull['number']}/reviews?per_page=100"
+        )
+        for pull in pulls
+    }
+    issue_comments = api_list(tools, f"{base}/issues/comments?per_page=100")
+    review_comments = api_list(tools, f"{base}/pulls/comments?per_page=100")
+    expected.update(review_totals(tools, owner, name, [p["number"] for p in pulls]))
+    expected["issue_comments"] = comment_total(issues_and_pulls)
+    actual = {
+        "issues": sum(1 for item in issues_and_pulls if "pull_request" not in item),
+        "pull_requests": len(pulls),
+        "labels": len(labels),
+        "milestones": len(milestones),
+        "issue_comments": len(issue_comments),
+        "pull_review_comments": len(review_comments),
+        "pull_reviews": sum(len(items) for items in reviews.values()),
+    }
+    if actual != expected:
+        raise BackupError(
+            f"exported counts {actual} differ from GitHub's {expected}; run the backup again"
+        )
+    # A page that shifts mid-export can repeat one record in place of another
+    # with every total unchanged, so each list must also hold distinct records.
+    collections = {
+        "label list": (labels, "id"),
+        "milestone list": (milestones, "id"),
+        "issue comment list": (issue_comments, "id"),
+        "review comment list": (review_comments, "id"),
+        "review list": ([r for items in reviews.values() for r in items], "id"),
+    }
+    for what, (items, key) in collections.items():
+        check_unique(what, items, key)
+    check_same_pulls(issues_and_pulls, pulls)
+
+    projects = project_items(tools, repo)
+    protection = None
+    if default_ref is not None:
+        protection = branch_protection(tools, base, default_ref["name"])
+    # The list holds summaries only; each ruleset's rules need its own request.
+    summaries = api_list(tools, f"{base}/rulesets?per_page=100")
+    check_unique("ruleset list", summaries, "id")
+    if len(summaries) != ruleset_total:
+        raise BackupError(
+            f"exported {len(summaries)} rulesets but GitHub reports {ruleset_total}; run the backup again"
+        )
+    rulesets = [
+        api_object(tools, f"{base}/rulesets/{summary['id']}") for summary in summaries
+    ]
+
+    exports = {
+        "repository.json": api_object(tools, base),
+        "branch-protection.json": protection,
+        "rulesets.json": rulesets,
+        "actions-permissions.json": api_object(tools, f"{base}/actions/permissions"),
+        "issues.json": issues_and_pulls,
+        "pulls.json": pulls,
+        "pull-reviews.json": reviews,
+        "issue-comments.json": issue_comments,
+        "pull-review-comments.json": review_comments,
+        "labels.json": labels,
+        "milestones.json": milestones,
+        "projects.json": projects,
+    }
+    for file_name, value in exports.items():
+        write_json(staging / file_name, value)
+    return {
+        **actual,
+        "rulesets": len(rulesets),
+        "project_items": sum(len(project["items"]) for project in projects),
+    }
+
+
+def branch_protection(tools: Tools, base: str, branch: str) -> dict[str, Any] | None:
+    """Return the branch's protection, or None when the branch says it has none.
+
+    The branch's own `protected` flag decides, so a 404 from a renamed or
+    deleted branch fails the backup instead of reading as "unprotected".
+    """
+
+    path = f"{base}/branches/{urllib.parse.quote(branch, safe='')}"
+    protected = api_object(tools, path).get("protected")
+    if protected is False:
+        return None
+    if protected is not True:
+        raise BackupError(f"branch {branch} does not say whether it is protected")
+    return api_object(tools, f"{path}/protection")
+
+
+def check_unique(what: str, items: list[Any], key: str) -> None:
+    """Fail when an identity repeats, as when a page shifts during pagination."""
+
+    identities = [item.get(key) if isinstance(item, dict) else None for item in items]
+    if None in identities:
+        raise BackupError(f"an entry in the {what} has no {key}")
+    if len(set(identities)) != len(identities):
+        raise BackupError(f"the {what} repeats an entry; run the backup again")
+
+
+def check_same_pulls(issues_and_pulls: list[Any], pulls: list[Any]) -> None:
+    """Require the issue list and the pull list to name the same pull requests."""
+
+    from_issues = [
+        item["number"] for item in issues_and_pulls if "pull_request" in item
+    ]
+    from_pulls = [pull["number"] for pull in pulls]
+    if sorted(from_issues) != sorted(from_pulls):
+        raise BackupError(
+            "the issue list and the pull request list disagree on which pull "
+            "requests exist; run the backup again"
+        )
+
+
+def comment_total(issues_and_pulls: list[Any]) -> int:
+    """Sum the comment count each issue and pull request reports for itself."""
+
+    counts = [item.get("comments") for item in issues_and_pulls]
+    if not all(isinstance(count, int) for count in counts):
+        raise BackupError("an issue or pull request has no comment count")
+    return sum(counts)
+
+
+def review_totals(
+    tools: Tools, owner: str, name: str, pull_numbers: list[int]
+) -> dict[str, int]:
+    """Count reviews and review comments through GraphQL, independently of REST.
+
+    GraphQL must list the same pull requests as REST, or a pull request it
+    dropped would count as having no reviews.
+    """
+
+    pages = gh_json(
+        tools,
+        "api",
+        "graphql",
+        "--paginate",
+        "--slurp",
+        "-f",
+        f"query={REVIEW_TOTALS_QUERY}",
+        "-f",
+        f"owner={owner}",
+        "-f",
+        f"name={name}",
+    )
+    if not isinstance(pages, list):
+        raise BackupError(f"GitHub returned no review totals for {owner}/{name}")
+    try:
+        pulls = [
+            pull
+            for page in pages
+            for pull in page["data"]["repository"]["pullRequests"]["nodes"]
+        ]
+    except (KeyError, TypeError) as exc:
+        raise BackupError(
+            f"GitHub returned no review totals for {owner}/{name}"
+        ) from exc
+    check_unique("GraphQL pull request list", pulls, "number")
+    if sorted(pull["number"] for pull in pulls) != sorted(pull_numbers):
+        raise BackupError(
+            "GraphQL and REST disagree on which pull requests exist; run the backup again"
+        )
+    reviews = comments = 0
+    try:
+        for pull in pulls:
+            listed = pull["reviews"]
+            nodes = listed["nodes"]
+            if len(nodes) != listed["totalCount"]:
+                nodes = all_reviews(tools, owner, name, pull["number"])
+            if len(nodes) != listed["totalCount"]:
+                raise BackupError(
+                    f"could not count every review of pull request {pull['number']}"
+                )
+            check_unique(
+                f"GraphQL review list of pull request {pull['number']}", nodes, "id"
+            )
+            reviews += listed["totalCount"]
+            comments += sum(node["comments"]["totalCount"] for node in nodes)
+    except (KeyError, TypeError) as exc:
+        raise BackupError(
+            f"GitHub returned no review totals for {owner}/{name}"
+        ) from exc
+    return {"pull_reviews": reviews, "pull_review_comments": comments}
+
+
+def all_reviews(tools: Tools, owner: str, name: str, number: int) -> list[Any]:
+    """Page through one pull request's reviews when the first page holds only part."""
+
+    pages = gh_json(
+        tools,
+        "api",
+        "graphql",
+        "--paginate",
+        "--slurp",
+        "-f",
+        f"query={REVIEW_PAGE_QUERY}",
+        "-f",
+        f"owner={owner}",
+        "-f",
+        f"name={name}",
+        "-F",
+        f"number={number}",
+    )
+    if not isinstance(pages, list):
+        raise BackupError(f"GitHub returned no reviews for pull request {number}")
+    nodes = [
+        node
+        for page in pages
+        for node in page["data"]["repository"]["pullRequest"]["reviews"]["nodes"]
+    ]
+    return nodes
+
+
+def check_private(staging: Path) -> None:
+    """Fail if any path in the backup is readable by group or other."""
+
+    for path in [staging, *staging.rglob("*")]:
+        mode = path.lstat().st_mode & 0o777
+        if mode & 0o077:
+            raise BackupError(
+                f"{path} has mode {mode:04o}, expected no group or other access"
+            )
+
+
+def write_checksums(staging: Path) -> None:
+    lines = []
+    for path in sorted(staging.iterdir()):
+        if path.is_file():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {path.name}\n")
+    (staging / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
+
+
+def backup(
+    tools: Tools,
+    dest_root: Path,
+    excluded: Sequence[Path],
+    repo: str | None = None,
+    remote: str | None = None,
+    now: datetime.datetime | None = None,
+) -> Path:
+    """Write one checked backup and return its folder.
+
+    Everything is created under umask 077, so the files and folders, Git's
+    included, carry no group or other access; check_private then proves it.
+    """
+
+    previous = os.umask(0o077)
+    try:
+        return write_backup(tools, dest_root, excluded, repo, remote, now)
+    finally:
+        os.umask(previous)
+
+
+def write_backup(
+    tools: Tools,
+    dest_root: Path,
+    excluded: Sequence[Path],
+    repo: str | None,
+    remote: str | None,
+    now: datetime.datetime | None,
+) -> Path:
+    name, ssh_url = resolve_repo(tools, repo)
+    remote = remote or ssh_url
+    moment = now or datetime.datetime.now(datetime.timezone.utc)
+    staging, final = make_staging(dest_root, name.split("/", 1)[1], moment, excluded)
+    try:
+        refs = backup_git(tools, remote, staging)
+        counts = backup_metadata(tools, name, staging)
+        write_json(
+            staging / "MANIFEST.json",
+            {
+                "repository": name,
+                "remote": remote,
+                "created_at": moment.isoformat(),
+                "refs": len(refs),
+                "counts": counts,
+            },
+        )
+        write_checksums(staging)
+        check_private(staging)
+        # Last check before the rename: the export takes minutes, and a push
+        # meanwhile would leave tracker data pointing at commits the bundle lacks.
+        check_remote_refs(tools, remote, refs)
+        ensure_absent(final)
+        staging.rename(final)
+    except (BackupError, OSError) as exc:
+        raise BackupError(f"{exc}\nincomplete backup left at {staging}") from exc
+    return final
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
+    parser.add_argument(
+        "--dest-root",
+        type=Path,
+        required=True,
+        help="folder that receives the dated backup folder",
+    )
+    parser.add_argument(
+        "--exclude",
+        type=Path,
+        action="append",
+        default=[],
+        help="refuse a destination inside this folder; repeatable",
+    )
+    parser.add_argument(
+        "--repo",
+        help="OWNER/NAME; defaults to the current checkout's GitHub repository",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = parse_args(sys.argv[1:] if argv is None else argv)
+    if arguments.repo is not None and not REPO_RE.match(arguments.repo):
+        print(
+            f"repo-backup: --repo must be OWNER/NAME, got {arguments.repo!r}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        folder = backup(Tools(), arguments.dest_root, arguments.exclude, arguments.repo)
+    except (BackupError, OSError) as exc:
+        print(f"repo-backup: {exc}", file=sys.stderr)
+        return 1
+    manifest = json.loads((folder / "MANIFEST.json").read_text(encoding="utf-8"))
+    counts = ", ".join(
+        f"{key} {value}" for key, value in sorted(manifest["counts"].items())
+    )
+    print(f"repo-backup: {manifest['repository']} backed up to {folder}")
+    print(f"repo-backup: {manifest['refs']} refs; {counts}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

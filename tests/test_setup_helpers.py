@@ -1,0 +1,858 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+
+
+def path_without_mise(path: str) -> str:
+    """Drop every PATH entry that holds a mise, so a fixture can decide where
+    mise lives without the machine's own copy answering instead."""
+
+    kept = [
+        entry for entry in path.split(os.pathsep) if not (Path(entry) / "mise").exists()
+    ]
+    return os.pathsep.join(kept)
+
+
+def move_mise_off_path(
+    environment: dict[str, str], fake_bin: Path, home: Path | None
+) -> None:
+    """Take the mise stub out of the fixture PATH. With a home, reinstall it as
+    that home's ~/.local/bin/mise, where the mise.run installer puts it."""
+
+    stub = fake_bin / "mise"
+    if home is not None:
+        local_bin = home / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        stub.rename(local_bin / "mise")
+    else:
+        stub.unlink()
+    environment["PATH"] = path_without_mise(environment["PATH"])
+    if shutil.which("mise", path=environment["PATH"]) is not None:
+        raise AssertionError("a mise is still on the fixture PATH")
+
+
+TRACKED_ROBOREV_LINE = 'ROBOREV="/opt/homebrew/bin/roborev"'
+MACHINE_ROBOREV_LINE = 'ROBOREV="/home/user/.local/share/mise/shims/roborev"'
+
+
+class RoborevInstallHookTests(unittest.TestCase):
+    """Pin how setup keeps the tracked pre-push clean around roborev."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        cls.just = just
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.repo = root / "repo"
+        self.fake_bin = root / "bin"
+        self.calls = root / "roborev-calls"
+        self.fake_bin.mkdir()
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_") and key not in {"BASH_ENV", "ENV"}
+        }
+        self.environment.update(
+            {
+                "HOME": str(root),
+                "PATH": f"{self.fake_bin}{os.pathsep}{self.environment['PATH']}",
+                "FAKE_ROBOREV_CALLS": str(self.calls),
+                "FAKE_ROBOREV_MODE": "none",
+            }
+        )
+
+        # The fixture tracks the real pre-push so the test sees roborev's block
+        # exactly as this repository ships it.
+        hook = subprocess.run(
+            ["git", "show", "HEAD:.githooks/pre-push"],
+            cwd=REPOSITORY,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertIn(TRACKED_ROBOREV_LINE, hook.splitlines())
+        self.hook = self.repo / ".githooks/pre-push"
+        self.hook.parent.mkdir(parents=True)
+        self.hook.write_text(hook, encoding="utf-8")
+        self.hook.chmod(0o755)
+        for arguments in (
+            ["git", "init", "--quiet"],
+            ["git", "add", ".githooks/pre-push"],
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "fixture",
+            ],
+        ):
+            subprocess.run(arguments, cwd=self.repo, env=self.environment, check=True)
+        self.tracked = self.hook.read_text(encoding="utf-8")
+
+        # Stand-in for `roborev install-hook`: "path" swaps the baked binary
+        # line the way Linux installs do, "block" also bumps the block version.
+        fake = self.fake_bin / "roborev"
+        fake.write_text(
+            textwrap.dedent(
+                f"""\
+                #!/usr/bin/env python3
+                import os
+                from pathlib import Path
+                import sys
+
+                with open(os.environ["FAKE_ROBOREV_CALLS"], "a", encoding="utf-8") as calls:
+                    calls.write(os.getcwd() + " " + " ".join(sys.argv[1:]) + "\\n")
+                mode = os.environ["FAKE_ROBOREV_MODE"]
+                hook = Path(".githooks/pre-push")
+                text = hook.read_text(encoding="utf-8")
+                if mode in ("path", "block"):
+                    text = text.replace({TRACKED_ROBOREV_LINE!r}, {MACHINE_ROBOREV_LINE!r})
+                if mode == "block":
+                    text = text.replace("pre-push hook v3", "pre-push hook v4")
+                hook.write_text(text, encoding="utf-8")
+                """
+            ),
+            encoding="utf-8",
+        )
+        fake.chmod(0o700)
+
+    def run_helper(self, mode: str) -> subprocess.CompletedProcess[str]:
+        environment = dict(self.environment, FAKE_ROBOREV_MODE=mode)
+        return subprocess.run(
+            [str(self.just), "_roborev-install-hook", str(self.repo)],
+            cwd=REPOSITORY,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def status(self) -> str:
+        return subprocess.run(
+            ["git", "status", "--porcelain=v1"],
+            cwd=self.repo,
+            env=self.environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    def assert_installer_ran_once_in_repo(self) -> None:
+        calls = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls, [f"{self.repo.resolve()} install-hook"])
+
+    def test_path_only_rewrite_is_restored(self) -> None:
+        completed = self.run_helper("path")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assert_installer_ran_once_in_repo()
+        self.assertEqual(self.status(), "")
+        self.assertEqual(self.hook.read_text(encoding="utf-8"), self.tracked)
+        self.assertIn("Kept the tracked roborev path", completed.stdout)
+
+    def test_unchanged_hook_stays_clean_and_quiet(self) -> None:
+        completed = self.run_helper("none")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assert_installer_ran_once_in_repo()
+        self.assertEqual(self.status(), "")
+        self.assertNotIn("Kept the tracked roborev path", completed.stdout)
+        self.assertEqual(completed.stderr, "")
+
+    def test_block_upgrade_is_left_for_review(self) -> None:
+        completed = self.run_helper("block")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("beyond its binary path", completed.stderr)
+        hook = self.hook.read_text(encoding="utf-8")
+        self.assertIn("pre-push hook v4", hook)
+        self.assertIn(MACHINE_ROBOREV_LINE, hook.splitlines())
+
+    def test_existing_local_edit_is_never_discarded(self) -> None:
+        with self.hook.open("a", encoding="utf-8") as handle:
+            handle.write("# local edit\n")
+
+        completed = self.run_helper("path")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("left as is", completed.stderr)
+        lines = self.hook.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[-1], "# local edit")
+        self.assertIn(MACHINE_ROBOREV_LINE, lines)
+
+
+class UpdateBrewSudoTests(unittest.TestCase):
+    """Pin the sudo pre-authentication at the start of update-brew."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        cls.just = just
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        self.root = root
+        self.fake_bin = fake_bin
+        self.calls = root / "calls"
+        self.calls.touch()
+        stubs = {
+            "uname": 'printf "%s\\n" "$FAKE_UNAME"\n',
+            "sudo": 'printf "sudo %s\\n" "$*" >> "$FAKE_CALLS"\nexit "$FAKE_SUDO_STATUS"\n',
+            "brew": 'printf "brew %s\\n" "$*" >> "$FAKE_CALLS"\n',
+            # Logs where it ran and which config it was given, so the test can
+            # pin the checkout-scoped install like setup's.
+            "mise": (
+                'printf "mise %s %s %s\\n" "$*" "$PWD" '
+                '"${MISE_GLOBAL_CONFIG_FILE-unset}" >> "$FAKE_CALLS"\n'
+                'exit "$FAKE_MISE_STATUS"\n'
+            ),
+        }
+        for name, body in stubs.items():
+            stub = fake_bin / name
+            stub.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+            stub.chmod(0o755)
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_") and key not in {"BASH_ENV", "ENV"}
+        }
+        self.environment.update(
+            {
+                "HOME": str(root),
+                "PATH": f"{fake_bin}{os.pathsep}{self.environment['PATH']}",
+                "FAKE_CALLS": str(self.calls),
+                "MISE_GLOBAL_CONFIG_FILE": str(root / "deployed-config.toml"),
+            }
+        )
+
+    def run_recipe(
+        self, uname: str, sudo_status: int, mise_status: int = 0
+    ) -> subprocess.CompletedProcess[str]:
+        environment = dict(
+            self.environment,
+            FAKE_UNAME=uname,
+            FAKE_SUDO_STATUS=str(sudo_status),
+            FAKE_MISE_STATUS=str(mise_status),
+        )
+        return subprocess.run(
+            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), "update-brew"],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def calls_made(self) -> list[str]:
+        return self.calls.read_text(encoding="utf-8").splitlines()
+
+    def test_macos_without_sudo_stops_before_brew(self) -> None:
+        completed = self.run_recipe("Darwin", 1)
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("sudo authentication failed", completed.stderr)
+        self.assertEqual(self.calls_made(), ["sudo -v"])
+
+    def test_macos_with_sudo_authenticates_before_brew_update(self) -> None:
+        completed = self.run_recipe("Darwin", 0)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        calls = self.calls_made()
+        self.assertEqual(calls[:2], ["sudo -v", "brew update"])
+        self.assertIn("brew upgrade", calls)
+
+    def test_macos_installs_mise_tools_before_bundle_cleanup(self) -> None:
+        completed = self.run_recipe("Darwin", 0)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        calls = self.calls_made()
+        config = REPOSITORY.resolve() / "config" / "mise" / "config.toml"
+        install = f"mise install --locked / {config}"
+        cleanup = next(c for c in calls if c.startswith("brew bundle cleanup"))
+        self.assertEqual(calls.count(install), 1, calls)
+        self.assertLess(calls.index("brew upgrade"), calls.index(install))
+        self.assertLess(calls.index(install), calls.index(cleanup))
+
+    def test_failed_mise_install_keeps_homebrew_copies(self) -> None:
+        completed = self.run_recipe("Darwin", 0, mise_status=1)
+
+        self.assertNotEqual(completed.returncode, 0)
+        calls = self.calls_made()
+        self.assertTrue(any(c.startswith("mise install --locked") for c in calls))
+        self.assertFalse(any(c.startswith("brew bundle cleanup") for c in calls), calls)
+
+    def test_mise_only_in_local_bin_still_installs_before_cleanup(self) -> None:
+        # A non-login shell lacks ~/.local/bin, where mise.run installs mise.
+        move_mise_off_path(self.environment, self.fake_bin, self.root)
+
+        completed = self.run_recipe("Darwin", 0)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        calls = self.calls_made()
+        install = next(c for c in calls if c.startswith("mise install --locked"))
+        cleanup = next(c for c in calls if c.startswith("brew bundle cleanup"))
+        self.assertLess(calls.index(install), calls.index(cleanup))
+
+    def test_mise_lookup_makes_a_relative_path_entry_absolute(self) -> None:
+        # zshenv puts ./bin first on PATH, and callers run the result after
+        # cd /, so the lookup must print an absolute path to the same file.
+        move_mise_off_path(self.environment, self.fake_bin, None)
+        relative_bin = self.root / "relative-bin"
+        relative_bin.mkdir()
+        stub = relative_bin / "mise"
+        stub.write_text("#!/bin/sh\n", encoding="utf-8")
+        stub.chmod(0o755)
+        entry = os.path.relpath(relative_bin, REPOSITORY)
+        self.assertFalse(Path(entry).is_absolute())
+        self.environment["PATH"] = f"{entry}{os.pathsep}{self.environment['PATH']}"
+
+        completed = subprocess.run(
+            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), "_mise-bin"],
+            env=self.environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        printed = completed.stdout.strip()
+        self.assertTrue(Path(printed).is_absolute(), printed)
+        self.assertEqual(Path(printed).resolve(), stub.resolve())
+
+    def test_missing_mise_stops_before_homebrew_changes_anything(self) -> None:
+        move_mise_off_path(self.environment, self.fake_bin, None)
+
+        completed = self.run_recipe("Darwin", 0)
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(
+            "mise not found on PATH or at ~/.local/bin/mise", completed.stderr
+        )
+        self.assertEqual(self.calls_made(), ["sudo -v"])
+
+    def test_linux_skips_homebrew_entirely(self) -> None:
+        # Linux and WSL have no Homebrew: neither sudo nor brew runs.
+        completed = self.run_recipe("Linux", 1)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("Homebrew is macOS-only", completed.stdout)
+        self.assertEqual(self.calls_made(), [])
+
+
+def readme_base_packages() -> list[str]:
+    """Read the step 3 list straight from README.md, independently of the
+    parser the recipes use, so a parser regression cannot pass by agreeing
+    with itself."""
+
+    lines = (REPOSITORY / "README.md").read_text(encoding="utf-8").splitlines()
+    step = next(
+        index for index, line in enumerate(lines) if "Install essential tools" in line
+    )
+    start = next(
+        index
+        for index, line in enumerate(lines)
+        if index > step and line.strip().startswith("sudo apt install -y ")
+    )
+    command = ""
+    for line in lines[start:]:
+        command += " " + line.strip().removesuffix("\\")
+        if not line.rstrip().endswith("\\"):
+            break
+    return command.split()[4:]
+
+
+class LinuxAptBaseTests(unittest.TestCase):
+    """Pin how the README's step 3 apt list reaches a machine."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        cls.just = just
+        cls.expected = readme_base_packages()
+        if len(cls.expected) < 10 or "rustup" not in cls.expected:
+            raise RuntimeError(f"README step 3 list looks wrong: {cls.expected}")
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        self.calls = root / "calls"
+        self.calls.touch()
+        # sudo logs each argument in brackets, so a package list passed as one
+        # argument logs as one bracket and fails the per-package expectation.
+        stubs = {
+            "uname": '#!/bin/sh\nprintf "%s\\n" "$FAKE_UNAME"\n',
+            "sudo": "#!/bin/sh\n{ printf sudo; printf ' [%s]' \"$@\"; printf '\\n'; } >> \"$FAKE_CALLS\"\n",
+            # Only `command -v apt-get` reaches it (a Mac has none); sudo is
+            # stubbed, so a direct call would be a recipe bug and is logged.
+            "apt-get": "#!/bin/sh\n{ printf apt-get; printf ' [%s]' \"$@\"; printf '\\n'; } >> \"$FAKE_CALLS\"\n",
+            # dpkg-query -W -f=FORMAT PACKAGE renders FORMAT once per installed
+            # architecture, the way dpkg-query does, so a format without a
+            # separator concatenates the statuses. Unknown packages exit 1, a
+            # removed one keeps its config files, a multi-arch one is removed
+            # for one architecture and installed for the other, and everything
+            # else is installed. FAKE_BROKEN_DB fails as dpkg does on an
+            # unreadable database, with exit 2.
+            "dpkg-query": textwrap.dedent(
+                """\
+                #!/usr/bin/env python3
+                import os
+                import sys
+
+                args = sys.argv[1:]
+                formats = [arg.removeprefix("-f=") for arg in args if arg.startswith("-f=")]
+                if args[:1] != ["-W"] or len(formats) != 1:
+                    sys.exit(f"dpkg-query stub: unexpected arguments {args}")
+                package = args[-1]
+                if os.environ.get("FAKE_BROKEN_DB"):
+                    sys.stderr.write("dpkg-query: error: cannot read the package database\\n")
+                    sys.exit(2)
+
+
+                def listed(name):
+                    return package in os.environ.get(name, "").split()
+
+
+                if listed("FAKE_UNKNOWN"):
+                    sys.exit(1)
+                if listed("FAKE_REMOVED"):
+                    statuses = ["config-files"]
+                elif listed("FAKE_MULTIARCH"):
+                    statuses = ["config-files", "installed"]
+                else:
+                    statuses = ["installed"]
+                for status in statuses:
+                    rendered = formats[0].replace("${db:Status-Status}", status)
+                    sys.stdout.write(rendered.replace("\\\\n", "\\n"))
+                """
+            ),
+        }
+        for name, body in stubs.items():
+            stub = fake_bin / name
+            stub.write_text(body, encoding="utf-8")
+            stub.chmod(0o755)
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_") and key not in {"BASH_ENV", "ENV"}
+        }
+        self.environment.update(
+            {
+                "HOME": str(root),
+                "PATH": f"{fake_bin}{os.pathsep}{self.environment['PATH']}",
+                "FAKE_CALLS": str(self.calls),
+                "FAKE_UNKNOWN": "",
+                "FAKE_REMOVED": "",
+                "FAKE_MULTIARCH": "",
+                "FAKE_BROKEN_DB": "",
+            }
+        )
+
+    def run_recipe(
+        self, recipe: str, uname: str, **extra: str
+    ) -> subprocess.CompletedProcess[str]:
+        environment = dict(self.environment, FAKE_UNAME=uname, **extra)
+        return subprocess.run(
+            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), recipe],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def calls_made(self) -> list[str]:
+        return self.calls.read_text(encoding="utf-8").splitlines()
+
+    @staticmethod
+    def call(*args: str) -> str:
+        return "sudo" + "".join(f" [{arg}]" for arg in args)
+
+    def test_linux_installs_the_readme_list(self) -> None:
+        completed = self.run_recipe("linux-apt-base", "Linux")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.calls_made(),
+            [
+                self.call("apt-get", "update"),
+                self.call("apt-get", "install", "-y", *self.expected),
+            ],
+        )
+
+    def test_off_linux_refuses_without_running_apt(self) -> None:
+        completed = self.run_recipe("linux-apt-base", "Darwin")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("needs Linux with apt", completed.stderr)
+        self.assertEqual(self.calls_made(), [])
+
+    def test_missing_reports_unknown_and_removed_packages_in_readme_order(self) -> None:
+        unknown, removed = self.expected[-1], self.expected[1]
+        completed = self.run_recipe(
+            "_linux-apt-base-missing",
+            "Linux",
+            FAKE_UNKNOWN=unknown,
+            FAKE_REMOVED=removed,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.splitlines(), [removed, unknown])
+
+    def test_missing_prints_nothing_when_all_are_installed(self) -> None:
+        # One multi-arch package is installed for only one architecture.
+        completed = self.run_recipe(
+            "_linux-apt-base-missing", "Linux", FAKE_MULTIARCH=self.expected[2]
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+
+    def test_update_apt_installs_the_base_list_before_upgrading(self) -> None:
+        completed = self.run_recipe("update-apt", "Linux")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.calls_made(),
+            [
+                self.call("apt-get", "update"),
+                self.call("apt-get", "install", "-y", *self.expected),
+                self.call("apt-get", "upgrade", "-y"),
+            ],
+        )
+
+    def test_update_apt_does_nothing_off_linux(self) -> None:
+        completed = self.run_recipe("update-apt", "Darwin")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls_made(), [])
+
+    def test_warn_names_missing_packages_and_the_recipe_without_sudo(self) -> None:
+        unknown, removed = self.expected[-1], self.expected[1]
+        completed = self.run_recipe(
+            "_linux-apt-base-warn", "Linux", FAKE_UNKNOWN=unknown, FAKE_REMOVED=removed
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        self.assertEqual(
+            completed.stderr.strip(),
+            "setup: missing README step 3 apt packages (install with 'just linux-apt-base'): "
+            f"{removed} {unknown}",
+        )
+        self.assertEqual(self.calls_made(), [])
+
+    def test_missing_fails_on_a_package_database_error(self) -> None:
+        completed = self.run_recipe(
+            "_linux-apt-base-missing", "Linux", FAKE_BROKEN_DB="1"
+        )
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(completed.stdout, "")
+        self.assertIn(
+            f"dpkg-query failed for {self.expected[0]} (exit 2)", completed.stderr
+        )
+        self.assertIn("cannot read the package database", completed.stderr)
+
+    def test_warn_reports_an_unchecked_list_without_failing_setup(self) -> None:
+        completed = self.run_recipe("_linux-apt-base-warn", "Linux", FAKE_BROKEN_DB="1")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn(
+            "could not check the README step 3 apt packages", completed.stderr
+        )
+        self.assertNotIn("missing README step 3 apt packages", completed.stderr)
+        self.assertEqual(self.calls_made(), [])
+
+    def test_warn_is_silent_when_all_are_installed(self) -> None:
+        completed = self.run_recipe("_linux-apt-base-warn", "Linux")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual((completed.stdout, completed.stderr), ("", ""))
+        self.assertEqual(self.calls_made(), [])
+
+    def test_linux_system_checks_ubuntu_before_any_apt_change(self) -> None:
+        # linux-git's Ubuntu check is the aggregate's only host gate, so it must
+        # run before linux-apt-base or any other apt-changing dependency.
+        dumped = subprocess.run(
+            [
+                str(self.just),
+                "--justfile",
+                str(REPOSITORY / "Justfile"),
+                "--dump",
+                "--dump-format",
+                "json",
+            ],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+        dependencies = [
+            dependency["recipe"]
+            for dependency in json.loads(dumped)["recipes"]["linux-system"][
+                "dependencies"
+            ]
+        ]
+
+        self.assertEqual(dependencies[0], "linux-git")
+        self.assertIn("linux-apt-base", dependencies[1:])
+
+    def test_setup_runs_the_warning_on_linux_only(self) -> None:
+        # setup itself installs packages and deploys files, so pin its wiring
+        # through the dry-run body: the warning runs under a Linux guard, and
+        # through the running just, since it comes before mise puts just on PATH.
+        justfile = REPOSITORY / "Justfile"
+        dry_run = subprocess.run(
+            [str(self.just), "--justfile", str(justfile), "--dry-run", "setup"],
+            env=self.environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stderr
+        # just's quote() always single-quotes; the dry run drops the recipe indent.
+        self.assertIn(
+            'if [[ "$(uname -s)" == Linux ]]; then\n'
+            f"    '{self.just}' --justfile '{justfile}' _linux-apt-base-warn\nfi",
+            dry_run,
+        )
+
+
+def justfile_python_files() -> list[str]:
+    """Read the python_files list from the Justfile assignment."""
+
+    prefix = "python_files := "
+    for line in (REPOSITORY / "Justfile").read_text(encoding="utf-8").splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip('"').split()
+    raise AssertionError("the Justfile has no python_files assignment")
+
+
+class MiseAndPythonGateTests(unittest.TestCase):
+    """Pin the mise-lock convergence check and lint-python's file list."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        cls.just = just
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        self.root = root
+        self.fake_bin = fake_bin
+        self.calls = root / "calls"
+        self.calls.touch()
+        self.configs = root / "configs"
+        self.configs.touch()
+        stubs = {
+            # The dry run answers with FAKE_PENDING; FAKE_LOCK_STATUS fails the
+            # writing pass. Each call also records its working directory and
+            # the config mise was given.
+            "mise": textwrap.dedent(
+                """\
+                printf 'mise %s\\n' "$*" >> "$FAKE_CALLS"
+                printf '%s %s\\n' "$PWD" "${MISE_GLOBAL_CONFIG_FILE-unset}" >> "$FAKE_CONFIGS"
+                case "$*" in
+                    *--dry-run*) printf '%s\\n' "$FAKE_PENDING" ;;
+                    *) exit "$FAKE_LOCK_STATUS" ;;
+                esac
+                """
+            ),
+            "ruff": 'printf "ruff %s\\n" "$*" >> "$FAKE_CALLS"\n',
+            "ty": 'printf "ty %s\\n" "$*" >> "$FAKE_CALLS"\n',
+        }
+        for name, body in stubs.items():
+            stub = fake_bin / name
+            stub.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+            stub.chmod(0o755)
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_") and key not in {"BASH_ENV", "ENV"}
+        }
+        self.environment.update(
+            {
+                "PATH": f"{fake_bin}{os.pathsep}{self.environment['PATH']}",
+                "FAKE_CALLS": str(self.calls),
+                "FAKE_CONFIGS": str(self.configs),
+                "MISE_GLOBAL_CONFIG_FILE": str(root / "deployed-config.toml"),
+                "FAKE_PENDING": "[]",
+                "FAKE_LOCK_STATUS": "0",
+            }
+        )
+
+    def run_just(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), *arguments],
+            env=self.environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def calls_made(self) -> list[str]:
+        return self.calls.read_text(encoding="utf-8").splitlines()
+
+    def test_mise_lock_passes_when_a_second_pass_changes_nothing(self) -> None:
+        completed = self.run_just("mise-lock")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.calls_made(),
+            ["mise lock --global", "mise lock --global --dry-run --json"],
+        )
+        # Both passes lock this checkout's config from /, not an inherited
+        # deployed one.
+        scoped = f"/ {REPOSITORY.resolve() / 'config' / 'mise' / 'config.toml'}"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines(), [scoped, scoped]
+        )
+
+    def test_mise_lock_fails_and_shows_pending_changes(self) -> None:
+        self.environment["FAKE_PENDING"] = '[{"tool": "ruff"}]'
+
+        completed = self.run_just("mise-lock")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn('[{"tool": "ruff"}]', completed.stderr)
+
+    def test_mise_lock_stops_when_locking_fails(self) -> None:
+        self.environment["FAKE_LOCK_STATUS"] = "3"
+
+        completed = self.run_just("mise-lock")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(self.calls_made(), ["mise lock --global"])
+
+    def test_update_mise_excludes_the_deliberate_pins_then_locks(self) -> None:
+        completed = self.run_just("update-mise")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        # Exact calls, so an extra or missing exclude fails the test.
+        self.assertEqual(
+            self.calls_made(),
+            [
+                "mise self-update --yes",
+                "mise outdated",
+                "mise upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty",
+                "mise lock --global",
+                "mise lock --global --dry-run --json",
+            ],
+        )
+        # Everything after the binary update reads this checkout's config from
+        # /, where the deployed config cannot load as a project config.
+        scoped = f"/ {REPOSITORY.resolve() / 'config' / 'mise' / 'config.toml'}"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines()[1:], [scoped] * 4
+        )
+
+    def test_update_mise_finds_mise_in_local_bin_off_path(self) -> None:
+        self.environment["HOME"] = str(self.root)
+        move_mise_off_path(self.environment, self.fake_bin, self.root)
+
+        completed = self.run_just("update-mise")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        # The same five calls as on PATH, including mise-lock's two passes.
+        self.assertEqual(len(self.calls_made()), 5, self.calls_made())
+        self.assertEqual(self.calls_made()[-1], "mise lock --global --dry-run --json")
+
+    def test_update_mise_without_mise_names_the_remedy(self) -> None:
+        self.environment["HOME"] = str(self.root)
+        move_mise_off_path(self.environment, self.fake_bin, None)
+
+        completed = self.run_just("update-mise")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("run 'just setup' to install it", completed.stderr)
+        self.assertEqual(self.calls_made(), [])
+
+    def test_lint_python_formats_lints_and_type_checks_every_listed_file(self) -> None:
+        listed = " ".join(justfile_python_files())
+
+        completed = self.run_just("lint-python")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.calls_made(),
+            [
+                f"ruff format --check {listed}",
+                f"ruff check {listed}",
+                f"ty check {listed}",
+            ],
+        )
+
+    def test_lint_python_fails_when_a_tracked_script_is_not_listed(self) -> None:
+        # bin/chezmoi-cutover has no .py suffix, so only its shebang marks it.
+        listed = [
+            name for name in justfile_python_files() if name != "bin/chezmoi-cutover"
+        ]
+
+        completed = self.run_just(f"python_files={' '.join(listed)}", "lint-python")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("> bin/chezmoi-cutover", completed.stderr)
+        self.assertEqual(self.calls_made(), [])
+
+    def test_lint_python_fails_when_a_listed_file_is_not_python(self) -> None:
+        listed = [*justfile_python_files(), "bin/op-ssh-sign"]
+
+        completed = self.run_just(f"python_files={' '.join(listed)}", "lint-python")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("< bin/op-ssh-sign", completed.stderr)
+        self.assertEqual(self.calls_made(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

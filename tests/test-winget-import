@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Fixture-test the private-list lookup in `just winget-import` without ever
+# reaching WinGet: a missing list stops before the WSL check, and on a host
+# that is not WSL a present list gets past the lookup to that check. The
+# present-list case is skipped under WSL, where it would really import.
+set -euo pipefail
+
+cleanup_root=
+
+cleanup() {
+    if [[ -n "$cleanup_root" && -d "$cleanup_root" ]]; then
+        rm -rf -- "$cleanup_root"
+    fi
+}
+
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+# Runs the recipe against the DOTFILES_PRIVATE_DIR in the caller's
+# environment, printing its combined output and returning its exit status.
+run_import() {
+    "$just_bin" --justfile "$justfile" winget-import 2>&1 </dev/null
+}
+
+main() {
+    local script_dir tmp output status
+    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+    justfile="$script_dir/../Justfile"
+    [[ -f "$justfile" ]] || fail "Justfile is missing: $justfile"
+    just_bin=${JUST:-just}
+    command -v "$just_bin" >/dev/null 2>&1 || fail "just is not available: $just_bin"
+
+    tmp=$(mktemp -d)
+    cleanup_root=$tmp
+    trap cleanup EXIT
+
+    # A missing list stops with the expected path before the WSL check.
+    status=0
+    output=$(DOTFILES_PRIVATE_DIR="$tmp/absent" run_import) || status=$?
+    [[ "$status" -ne 0 ]] || fail "winget-import succeeded without a WinGet list"
+    [[ "$output" == *"no WinGet list at $tmp/absent/windows/winget.json"* ]] ||
+        fail "missing list did not name the configured path: $output"
+    [[ "$output" != *"runs only under WSL"* ]] ||
+        fail "missing list was checked after the WSL check: $output"
+    echo "winget-import missing list OK"
+
+    if grep -qi microsoft /proc/version 2>/dev/null; then
+        echo "winget-import present list: skipped under WSL, where it would import"
+        return 0
+    fi
+    mkdir -p "$tmp/present/windows"
+    printf '{}\n' >"$tmp/present/windows/winget.json"
+    status=0
+    output=$(DOTFILES_PRIVATE_DIR="$tmp/present" run_import) || status=$?
+    [[ "$status" -ne 0 ]] || fail "winget-import succeeded outside WSL"
+    [[ "$output" == *"runs only under WSL"* && "$output" != *"no WinGet list"* ]] ||
+        fail "present list did not pass the lookup: $output"
+    echo "winget-import present list OK"
+}
+
+main "$@"

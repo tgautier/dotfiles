@@ -1,0 +1,13 @@
+# Ruff lints and formats this repository's Python. `just lint-python`
+# passes the files explicitly, which is how the extensionless scripts in bin/
+# are checked; `include` keeps discovery away from Python examples in Markdown.
+required-version = "==0.17.7"
+target-version = "py39"
+include = ["*.py"]
+
+[lint]
+select = ["E4", "E7", "E9", "F", "ANN", "B", "BLE", "I", "PTH", "RUF", "S", "SIM", "TRY", "UP"]
+# TRY003: long exception messages are the operator's diagnostics.
+# S603, S607: subprocess calls pass argument lists and resolve tools from PATH
+# on purpose (git, chezmoi, brew, mise).
+ignore = ["TRY003", "S603", "S607"]

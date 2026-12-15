@@ -1,0 +1,613 @@
+#!/usr/bin/env bash
+# Fixtures for adopt-new-history: every refusal leaves the checkout unchanged,
+# and adoption removes the replaced history from the object store.
+
+set -euo pipefail
+
+readonly LEAKED_GIT_VARS=(
+  GIT_INDEX_FILE
+  GIT_DIR
+  GIT_WORK_TREE
+  GIT_NAMESPACE
+  GIT_PREFIX
+  GIT_OBJECT_DIRECTORY
+  GIT_ALTERNATE_OBJECT_DIRECTORIES
+  GIT_COMMON_DIR
+)
+unset "${LEAKED_GIT_VARS[@]}"
+for leaked_git_var in "${LEAKED_GIT_VARS[@]}"; do
+  if printenv "$leaked_git_var" >/dev/null 2>&1; then
+    printf 'FATAL: inherited %s survived fixture isolation\n' "$leaked_git_var" >&2
+    exit 1
+  fi
+done
+
+source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+script="$source_root/.githooks/adopt-new-history"
+fixture_root=$(mktemp -d) || exit 1
+cleanup() {
+  rm -rf -- "${fixture_root:-}"
+}
+trap cleanup EXIT
+# The script prints physical paths, so every expected path starts physical too.
+fixture_root=$(cd -- "$fixture_root" && pwd -P) || exit 1
+
+# Every config write below lands in the fixture, never in the caller's files.
+unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+export HOME="$fixture_root/home"
+export GIT_CONFIG_GLOBAL="$fixture_root/gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
+export DOTFILES_BACKUP_DIR="$fixture_root/backups"
+export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
+mkdir -p "$HOME"
+git config --global init.defaultBranch main
+git config --global protocol.file.allow always
+
+pass=0
+fail=0
+record_pass() {
+  printf 'ok    - %s\n' "$1"
+  pass=$((pass + 1))
+}
+record_fail() {
+  printf 'FAIL  - %s\n' "$1"
+  [[ -z "${2:-}" ]] || printf '        output: %s\n' "$2"
+  fail=$((fail + 1))
+}
+
+commit_in() {
+  local dir=$1 message=$2
+  printf '%s\n' "$message" >"$dir/file"
+  git -C "$dir" add file
+  git -C "$dir" commit -q -m "$message"
+}
+
+# The replaced history: two commits on main and a pushed feature branch.
+old_work="$fixture_root/old-work"
+old_remote="$fixture_root/old.git"
+git init -q "$old_work"
+fixture_physical=$(cd -- "$fixture_root" && pwd -P)
+old_git_dir=$(git -C "$old_work" rev-parse --absolute-git-dir)
+case "$(cd -- "$old_git_dir" && pwd -P)" in
+  "$fixture_physical"/*) ;;
+  *)
+    printf 'FATAL: fixture Git directory escaped the fixture root: %s\n' "$old_git_dir" >&2
+    exit 1
+    ;;
+esac
+commit_in "$old_work" 'old root'
+old_root=$(git -C "$old_work" rev-parse HEAD)
+commit_in "$old_work" 'old second'
+old_main=$(git -C "$old_work" rev-parse HEAD)
+git -C "$old_work" switch -q -c feature
+commit_in "$old_work" 'old feature'
+git -C "$old_work" switch -q main
+git clone -q --bare "$old_work" "$old_remote"
+
+# The new history: an unrelated root with one child on main and a branch.
+new_work="$fixture_root/new-work"
+new_remote="$fixture_root/new.git"
+git init -q "$new_work"
+commit_in "$new_work" 'new root'
+new_root=$(git -C "$new_work" rev-parse HEAD)
+commit_in "$new_work" 'new second'
+printf '%s\n' tracked >"$new_work/newonly.txt"
+printf '%s\n' tracked >"$new_work/cache"
+git -C "$new_work" add newonly.txt cache
+git -C "$new_work" commit -q -m 'paths only the new history tracks'
+new_main=$(git -C "$new_work" rev-parse HEAD)
+git clone -q --bare "$new_work" "$new_remote"
+
+# A fresh checkout of the replaced history with every branch tracked locally.
+fresh_checkout() {
+  local dir=$1
+  rm -rf -- "$dir"
+  git clone -q "$old_remote" "$dir"
+  git -C "$dir" branch -q feature origin/feature
+  git -C "$dir" remote set-url origin "$new_remote"
+}
+
+refs_of() {
+  git -C "$1" for-each-ref --format='%(objectname) %(refname)'
+}
+
+run_adopt() {
+  local dir=$1
+  shift
+  (cd "$dir" && bash "$script" "$@")
+}
+
+checkout="$fixture_root/checkout"
+
+expect_refusal() {
+  local name=$1 expected=$2 before output
+  shift 2
+  before=$(refs_of "$checkout")
+  if output=$(run_adopt "$checkout" "$@" 2>&1); then
+    record_fail "$name was accepted" "$output"
+  elif [[ "$output" != *"$expected"* ]]; then
+    record_fail "$name diagnostic was missing" "$output"
+  elif [[ "$(refs_of "$checkout")" != "$before" ]]; then
+    record_fail "$name changed refs" "$output"
+  elif ! git -C "$checkout" cat-file -e "$old_root^{commit}"; then
+    record_fail "$name removed the old root" "$output"
+  elif [[ -n "$(ls -A "$DOTFILES_BACKUP_DIR" 2>/dev/null)" ]]; then
+    record_fail "$name created a backup" "$output"
+  else
+    record_pass "$name"
+  fi
+}
+
+# A refusal after the Git directory copy: the copy may exist, but refs, the
+# checked-out tree and origin/HEAD must be exactly as before.
+expect_late_refusal() {
+  local name=$1 expected=$2 before output
+  shift 2
+  before=$(refs_of "$checkout")
+  if output=$(run_adopt "$checkout" "$@" 2>&1); then
+    record_fail "$name was accepted" "$output"
+  elif [[ "$output" != *"$expected"* ]]; then
+    record_fail "$name diagnostic was missing" "$output"
+  elif [[ "$(refs_of "$checkout")" != "$before" ]]; then
+    record_fail "$name changed refs" "$output"
+  elif [[ "$(git -C "$checkout" symbolic-ref refs/remotes/origin/HEAD 2>&1)" != refs/remotes/origin/main ]]; then
+    record_fail "$name lost origin/HEAD" "$output"
+  elif [[ "$(cat "$checkout/file")" != 'old second' || -n "$(git -C "$checkout" status --porcelain --untracked-files=normal)" ]]; then
+    record_fail "$name changed the checked-out tree" "$output"
+  else
+    record_pass "$name"
+  fi
+  rm -rf -- "$DOTFILES_BACKUP_DIR"
+}
+
+fresh_checkout "$checkout"
+expect_refusal "missing SHA is refused" "usage:"
+expect_refusal "short SHA is refused" "usage:" "${new_root:0:12}"
+expect_refusal "extra argument is refused" "usage:" "$new_root" extra
+
+printf '%s\n' dirty >"$checkout/untracked"
+expect_refusal "dirty checkout is refused" "checkout is dirty" "$new_root"
+rm -f "$checkout/untracked"
+
+# A symbolic ref left in the scratch namespace is removed without deleting
+# the branch it names, even by a run that then refuses.
+feature_before=$(git -C "$checkout" rev-parse refs/heads/feature)
+git -C "$checkout" symbolic-ref refs/adopt-new-history/leftover refs/heads/feature
+printf '%s\n' dirty >"$checkout/untracked"
+output=$(run_adopt "$checkout" "$new_root" 2>&1) && record_fail "a dirty checkout with a symbolic scratch ref was accepted" "$output"
+rm -f "$checkout/untracked"
+if [[ "$output" == *"checkout is dirty"* && "$(git -C "$checkout" rev-parse --quiet --verify refs/heads/feature)" == "$feature_before" ]] &&
+  ! git -C "$checkout" rev-parse --quiet --verify refs/adopt-new-history/leftover >/dev/null; then
+  record_pass "a symbolic scratch ref is cleared without deleting its target"
+else
+  record_fail "clearing a symbolic scratch ref changed its target" "$output"
+fi
+
+mkdir -p "$checkout/.git/objects/info"
+printf '%s\n' "$old_remote/objects" >"$checkout/.git/objects/info/alternates"
+expect_refusal "a checkout borrowing objects from another store is refused" "borrows objects from another store" "$new_root"
+rm -f "$checkout/.git/objects/info/alternates"
+
+git -C "$checkout" repack -adq
+kept_packs=("$checkout"/.git/objects/pack/*.pack)
+[[ -f "${kept_packs[0]}" ]] || { printf 'FATAL: the fixture checkout has no pack to mark\n' >&2; exit 1; }
+kept_pack=${kept_packs[0]}
+: >"${kept_pack%.pack}.keep"
+expect_refusal "a pack marked .keep is refused" "packs marked .keep would keep the old history" "$new_root"
+rm -f "${kept_pack%.pack}.keep"
+
+printf '%s\n' stashed >"$checkout/file"
+git -C "$checkout" stash -q
+expect_refusal "stash entry is refused" "stash entries exist" "$new_root"
+git -C "$checkout" stash drop -q
+
+git -C "$checkout" worktree add -q "$fixture_root/extra-worktree" feature
+expect_refusal "extra worktree is refused" "other worktrees exist" "$new_root"
+git -C "$checkout" worktree remove "$fixture_root/extra-worktree"
+
+git -C "$checkout" switch -q feature
+expect_refusal "branch other than main is refused" "switch to main first" "$new_root"
+git -C "$checkout" switch -q main
+
+git -C "$checkout" remote add other "$old_remote"
+expect_refusal "second remote is refused" "origin must be the only remote" "$new_root"
+git -C "$checkout" remote remove other
+
+git -C "$checkout" tag old-tag
+expect_refusal "tag keeping old history is refused" "refs/tags/old-tag" "$new_root"
+git -C "$checkout" tag -d old-tag >/dev/null
+
+git -C "$checkout" switch -q -c local-only
+commit_in "$checkout" 'never pushed'
+git -C "$checkout" switch -q main
+expect_refusal "unpushed commit is refused" "1 local commit(s) were never on an origin branch" "$new_root"
+git -C "$checkout" branch -q -D local-only
+
+# A branch already on the new history survives adoption, so a tracking ref for
+# a branch origin has deleted cannot vouch for it: the swap deletes that ref.
+git -C "$checkout" fetch -q origin main:refs/remotes/origin/new-main
+new_work_commit=$(git -C "$checkout" commit-tree -p refs/remotes/origin/new-main -m 'new work' 'refs/remotes/origin/new-main^{tree}')
+git -C "$checkout" update-ref -d refs/remotes/origin/new-main
+git -C "$checkout" update-ref refs/heads/new-work "$new_work_commit"
+git -C "$checkout" update-ref refs/remotes/origin/new-work "$new_work_commit"
+expect_refusal "a new-history branch whose origin branch is gone is refused" "1 commit(s) on local branches already on the new history are on none of origin's current branches" "$new_root"
+git -C "$checkout" update-ref -d refs/heads/new-work
+git -C "$checkout" update-ref -d refs/remotes/origin/new-work
+git -C "$checkout" reflog expire --expire-unreachable=now --all
+git -C "$checkout" gc -q --prune=now
+
+# Each variable that points Git at another repository, index or object store
+# is refused before anything runs.
+for redirect_var in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE; do
+  before=$(refs_of "$checkout")
+  if output=$(cd "$checkout" && env "$redirect_var=$checkout/.git/objects" bash "$script" "$new_root" 2>&1); then
+    record_fail "$redirect_var set was accepted" "$output"
+  elif [[ "$output" != *"$redirect_var is set"* ]]; then
+    record_fail "$redirect_var set diagnostic was missing" "$output"
+  elif [[ "$(refs_of "$checkout")" != "$before" || -n "$(ls -A "$DOTFILES_BACKUP_DIR" 2>/dev/null)" ]]; then
+    record_fail "$redirect_var set changed refs or made a backup" "$output"
+  else
+    record_pass "$redirect_var set is refused"
+  fi
+done
+
+git -C "$checkout" remote set-url origin "$old_remote"
+expect_refusal "origin still on the old history is refused" "do not start at $new_root" "$new_root"
+git -C "$checkout" remote set-url origin "$new_remote"
+expect_refusal "wrong root SHA is refused" "do not start at $old_root" "$old_root"
+
+git -C "$checkout" push -q "$new_remote" "$old_root:refs/heads/stale-old"
+expect_refusal "old-history branch on the new origin is refused by name" "stale-old" "$new_root"
+git -C "$new_remote" update-ref -d refs/heads/stale-old
+
+printf '%s\n' 'newonly.txt' >>"$checkout/.git/info/exclude"
+printf '%s\n' precious >"$checkout/newonly.txt"
+expect_late_refusal "ignored file where the new main tracks a path is refused" "newonly.txt" "$new_root"
+[[ "$(cat "$checkout/newonly.txt")" == precious ]] || record_fail "the refused run overwrote the ignored file"
+rm -f "$checkout/newonly.txt"
+
+# A non-ASCII name inside an ignored folder where the new main tracks a file.
+accented=$(printf 'caf\303\251.txt')
+printf '%s\n' 'cache/' >>"$checkout/.git/info/exclude"
+mkdir "$checkout/cache"
+printf '%s\n' precious >"$checkout/cache/$accented"
+expect_late_refusal "ignored non-ASCII file below a newly tracked file is refused" "Git would not move main" "$new_root"
+[[ "$(cat "$checkout/cache/$accented")" == precious ]] || record_fail "the refused run removed the ignored non-ASCII file"
+rm -rf -- "${checkout:?}/cache"
+
+# Only a case-insensitive filesystem can alias two spellings of one path.
+: >"$fixture_root/CaseProbe"
+if [[ -e "$fixture_root/caseprobe" ]]; then
+  printf '%s\n' 'NewOnly.txt' >>"$checkout/.git/info/exclude"
+  printf '%s\n' precious >"$checkout/NewOnly.txt"
+  expect_late_refusal "ignored file differing only in case is refused" "Git would not move main" "$new_root"
+  [[ "$(cat "$checkout/NewOnly.txt")" == precious ]] || record_fail "the refused run overwrote the case alias"
+  rm -f "$checkout/NewOnly.txt"
+else
+  printf 'skip  - ignored file differing only in case (this filesystem is case-sensitive)\n'
+fi
+
+
+shallow_checkout="$fixture_root/shallow"
+git clone -q --depth 1 "file://$old_remote" "$shallow_checkout"
+git -C "$shallow_checkout" remote set-url origin "$new_remote"
+if output=$(run_adopt "$shallow_checkout" "$new_root" 2>&1); then
+  record_fail "shallow checkout was accepted" "$output"
+elif [[ "$output" == *"history is shallow"* ]]; then
+  record_pass "shallow checkout is refused"
+else
+  record_fail "shallow checkout diagnostic was missing" "$output"
+fi
+
+# Leftovers that adoption must handle: a commit reachable only from a reflog,
+# an ignored file at a path the new main does not track, and a scratch ref
+# from an interrupted run.
+git -C "$checkout" switch -q -c reflog-only
+commit_in "$checkout" 'reflog only'
+reflog_only=$(git -C "$checkout" rev-parse HEAD)
+git -C "$checkout" switch -q main
+git -C "$checkout" branch -q -D reflog-only
+printf '%s\n' 'keep.log' >>"$checkout/.git/info/exclude"
+printf '%s\n' keep >"$checkout/keep.log"
+git -C "$checkout" update-ref refs/adopt-new-history/main "$old_root"
+# origin/HEAD naming a branch origin no longer has must end on origin/main.
+git -C "$checkout" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feature
+
+if output=$(run_adopt "$checkout" "$new_root" 2>&1) &&
+  [[ "$output" == *"every stored commit descends from $new_root"* ]] &&
+  [[ "$(git -C "$checkout" rev-parse HEAD)" == "$new_main" ]] &&
+  [[ "$(git -C "$checkout" for-each-ref --format='%(refname)' refs/heads/)" == refs/heads/main ]] &&
+  ! git -C "$checkout" cat-file -e "$old_root^{commit}" 2>/dev/null &&
+  ! git -C "$checkout" cat-file -e "$reflog_only^{commit}" 2>/dev/null &&
+  [[ -z "$(git -C "$checkout" status --porcelain)" ]] &&
+  [[ "$(cat "$checkout/keep.log")" == keep ]] &&
+  [[ "$(git -C "$checkout" symbolic-ref refs/remotes/origin/HEAD)" == refs/remotes/origin/main ]]; then
+  record_pass "adoption moves main, removes the old history, and keeps ignored files and origin/HEAD"
+else
+  record_fail "adoption did not complete" "$output"
+fi
+
+backups=("$DOTFILES_BACKUP_DIR"/adopt-new-history.*)
+if [[ ${#backups[@]} -eq 1 && -d "${backups[0]}/git" ]] &&
+  [[ "$output" == *"copied the Git directory to ${backups[0]}/git"* ]] &&
+  [[ "$(stat -c '%a' "${backups[0]}" 2>/dev/null || stat -f '%Lp' "${backups[0]}")" == 700 ]] &&
+  git --git-dir="${backups[0]}/git" cat-file -e "$reflog_only^{commit}" &&
+  git --git-dir="${backups[0]}/git" cat-file -e "$old_root^{commit}"; then
+  record_pass "a private copy of the Git directory keeps the old and reflog-only commits"
+else
+  record_fail "the Git directory copy is missing or incomplete" "$output"
+fi
+
+# The printed recovery restores the old checkout into a new folder.
+recovery="${backups[0]}/checkout"
+printf -v expected_recovery 'mkdir %q && cp -a %q %q && git -C %q restore .' "$recovery" "${backups[0]}/git" "$recovery/.git" "$recovery"
+if [[ "$output" == *"$expected_recovery"* ]] &&
+  mkdir "$recovery" && cp -a "${backups[0]}/git" "$recovery/.git" && git -C "$recovery" restore . &&
+  [[ "$(git -C "$recovery" rev-parse HEAD)" == "$old_main" ]] &&
+  [[ "$(cat "$recovery/file")" == 'old second' ]] &&
+  [[ -z "$(git -C "$recovery" status --porcelain)" ]] &&
+  git -C "$recovery" cat-file -e "$reflog_only^{commit}"; then
+  record_pass "the printed recovery restores the old checkout in a new folder"
+else
+  record_fail "the printed recovery is missing or does not restore the old checkout" "$output"
+fi
+
+git -C "$checkout" branch -q kept origin/main
+if output=$(run_adopt "$checkout" "$new_root" 2>&1) &&
+  git -C "$checkout" rev-parse --quiet --verify refs/heads/kept >/dev/null; then
+  record_pass "a second run succeeds and keeps branches on the new history"
+else
+  record_fail "a second run failed or deleted a new-history branch" "$output"
+fi
+
+# A checkout that fetched and pruned after the restart still adopts: the old
+# main tip survives in origin/main's reflog.
+fresh_checkout "$checkout"
+git -C "$checkout" branch -q -D feature
+git -C "$checkout" fetch -q --prune origin
+if output=$(run_adopt "$checkout" "$new_root" 2>&1) &&
+  [[ "$(git -C "$checkout" rev-parse HEAD)" == "$new_main" ]]; then
+  record_pass "a checkout that already fetched the restarted origin adopts"
+else
+  record_fail "a checkout that already fetched the restarted origin was refused" "$output"
+fi
+
+# A step that fails after the copy stops with that diagnosis, and a rerun
+# continues from the partly moved checkout once the cause is gone.
+partial="$fixture_root/partial"
+expect_stop_then_rerun() {
+  local name=$1 lock=$2 expected=$3 remedy=${4:-} output
+  : >"$partial/.git/$lock"
+  if output=$(run_adopt "$partial" "$new_root" 2>&1); then
+    record_fail "$name was accepted" "$output"
+  elif [[ "$output" != *"$expected"* || "$output" != *"this checkout may be partly moved"* || "$output" != *"run 'just adopt-new-history $new_root' again"* ]]; then
+    record_fail "$name diagnostic was missing" "$output"
+  elif [[ "$(git -C "$partial" symbolic-ref refs/remotes/origin/HEAD 2>&1)" != refs/remotes/origin/main ]]; then
+    record_fail "$name lost origin/HEAD" "$output"
+  elif ! rm -f "$partial/.git/$lock" || { [[ -n "$remedy" ]] && ! git -C "$partial" $remedy; }; then
+    record_fail "$name could not be cleared for the rerun" "$output"
+  elif ! output=$(run_adopt "$partial" "$new_root" 2>&1) || [[ "$(git -C "$partial" rev-parse HEAD)" != "$new_main" ]]; then
+    record_fail "$name: the rerun did not complete" "$output"
+  else
+    record_pass "$name stops with that diagnosis and a rerun completes"
+  fi
+}
+fresh_checkout "$partial"
+expect_stop_then_rerun "a locked tracking ref" refs/remotes/origin/feature.lock "could not update origin's tracking refs"
+fresh_checkout "$partial"
+expect_stop_then_rerun "a locked origin/HEAD" refs/remotes/origin/HEAD.lock "could not expire the reflogs"
+fresh_checkout "$partial"
+expect_stop_then_rerun "a locked main" refs/heads/main.lock "Git wrote origin's files but could not move main" "checkout --quiet --force main"
+fresh_checkout "$partial"
+expect_stop_then_rerun "a locked old local branch" refs/heads/feature.lock "could not update origin's tracking refs and the old local branches"
+
+# A local main on an intermediate origin tip is pushed: origin/main's reflog
+# lists that tip as one of its entries, not as its oldest or newest value.
+fresh_checkout "$partial"
+git -C "$partial" branch -q -D feature
+commit_in "$partial" 'old third'
+git -C "$partial" update-ref -m 'fetch: fast-forward' refs/remotes/origin/main HEAD
+git -C "$partial" fetch -q --prune origin
+if output=$(run_adopt "$partial" "$new_root" 2>&1) &&
+  [[ "$(git -C "$partial" rev-parse HEAD)" == "$new_main" ]]; then
+  record_pass "a main on an intermediate tip of origin/main's reflog adopts"
+else
+  record_fail "a main on an intermediate tip of origin/main's reflog was refused" "$output"
+fi
+
+# Reflogs trimmed before the fetch keep only the old-to-new move of origin/main;
+# the old tip is the value before that entry and must still count as pushed.
+fresh_checkout "$partial"
+git -C "$partial" branch -q -D feature
+git -C "$partial" reflog expire --expire=now --all
+git -C "$partial" fetch -q --prune origin
+if output=$(run_adopt "$partial" "$new_root" 2>&1) &&
+  [[ "$(git -C "$partial" rev-parse HEAD)" == "$new_main" ]]; then
+  record_pass "a checkout whose reflogs were trimmed before fetching the restarted origin adopts"
+else
+  record_fail "a checkout whose reflogs were trimmed before fetching the restarted origin was refused" "$output"
+fi
+
+# No Git hook runs during adoption: hooks that would add an alternate store,
+# mark packs to keep and record that they ran leave no trace.
+fresh_checkout "$checkout"
+hook_marker="$fixture_root/hook-ran"
+rm -f -- "$hook_marker"
+mkdir -p "$checkout/.git/hooks"
+for hook in post-checkout reference-transaction; do
+  # shellcheck disable=SC2016 # expanded by the hook if Git ever runs it
+  printf '%s\n' '#!/bin/sh' ': >"$ADOPT_FIXTURE_HOOK_MARKER"' 'mkdir -p .git/objects/info' 'printf "%s\n" "$ADOPT_FIXTURE_ALTERNATE" >.git/objects/info/alternates' >"$checkout/.git/hooks/$hook"
+  chmod 0755 "$checkout/.git/hooks/$hook"
+done
+if output=$(ADOPT_FIXTURE_HOOK_MARKER="$hook_marker" ADOPT_FIXTURE_ALTERNATE="$old_remote/objects" run_adopt "$checkout" "$new_root" 2>&1) &&
+  [[ ! -e "$hook_marker" ]] && [[ "$(git -C "$checkout" rev-parse HEAD)" == "$new_main" ]]; then
+  record_pass "no Git hook runs during adoption"
+else
+  record_fail "a Git hook ran during adoption" "$output"
+fi
+
+# Adoption's own fetch must not start Git's automatic maintenance, which could
+# expire and prune reflog-only commits before the copy is made. The checkout
+# is set up so that automatic maintenance runs gc in the foreground, with two
+# packs to trigger it and immediate expiry, and so drops them.
+fresh_checkout "$checkout"
+git -C "$checkout" repack -adq
+git -C "$checkout" switch -q -c maintenance-only
+commit_in "$checkout" 'reflog only, before automatic maintenance'
+maintenance_only=$(git -C "$checkout" rev-parse HEAD)
+git -C "$checkout" switch -q main
+git -C "$checkout" branch -q -D maintenance-only
+git -C "$checkout" repack -dq
+for setting in maintenance.strategy=gc gc.auto=1 gc.autoPackLimit=1 gc.autoDetach=false maintenance.autoDetach=false \
+  gc.reflogExpire=now gc.reflogExpireUnreachable=now gc.pruneExpire=now; do
+  git -C "$checkout" config "${setting%%=*}" "${setting#*=}"
+done
+if ! output=$(run_adopt "$checkout" "$new_root" 2>&1); then
+  record_fail "adoption with automatic maintenance due did not complete" "$output"
+else
+  maintenance_copy=$(printf '%s\n' "$output" | sed -n 's/^adopt-new-history: copied the Git directory to //p')
+  if [[ -n "$maintenance_copy" ]] && git --git-dir="$maintenance_copy" cat-file -e "$maintenance_only^{commit}" 2>/dev/null; then
+    record_pass "adoption's fetch starts no automatic maintenance, so the copy keeps reflog-only commits"
+  else
+    record_fail "automatic maintenance pruned a reflog-only commit before the copy" "$output"
+  fi
+fi
+
+# A concurrent Git process can still change the store between the checks and
+# gc. A git wrapper first on PATH stands in for one, so the final proof must
+# stop with recovery guidance. The wrapper reads every path from the
+# environment, so the paths stay data.
+real_git=$(command -v git)
+git_shim="$fixture_root/git-shim"
+mkdir -p "$git_shim"
+# shellcheck disable=SC2016 # expanded by the wrapper when the script runs it
+printf '%s\n' '#!/bin/sh' \
+  'for arg do' \
+  '  case $arg in' \
+  '    gc) if [ -n "${ADOPT_FIXTURE_BEFORE_GC:-}" ]; then sh -c "$ADOPT_FIXTURE_BEFORE_GC" || exit 1; fi; break ;;' \
+  '    checkout)' \
+  '      if [ -n "${ADOPT_FIXTURE_FAIL_AFTER_CHECKOUT:-}" ]; then "$ADOPT_FIXTURE_REAL_GIT" "$@"; exit 1; fi' \
+  '      if [ -n "${ADOPT_FIXTURE_AFTER_CHECKOUT:-}" ]; then "$ADOPT_FIXTURE_REAL_GIT" "$@" || exit; sh -c "$ADOPT_FIXTURE_AFTER_CHECKOUT" || exit 1; exit 0; fi' \
+  '      break ;;' \
+  '  esac' \
+  'done' \
+  'exec "$ADOPT_FIXTURE_REAL_GIT" "$@"' >"$git_shim/git"
+chmod 0755 "$git_shim/git"
+run_adopt_shimmed() {
+  PATH="$git_shim:$PATH" ADOPT_FIXTURE_REAL_GIT="$real_git" run_adopt "$@"
+}
+
+# shellcheck disable=SC2016 # expanded by the wrapper's sh -c
+add_alternate='mkdir -p .git/objects/info && printf "%s\n" "$ADOPT_FIXTURE_ALTERNATE" >.git/objects/info/alternates'
+for alternate_store in "$old_remote/objects" "$new_remote/objects"; do
+  fresh_checkout "$checkout"
+  if output=$(ADOPT_FIXTURE_BEFORE_GC="$add_alternate" ADOPT_FIXTURE_ALTERNATE="$alternate_store" run_adopt_shimmed "$checkout" "$new_root" 2>&1); then
+    record_fail "an alternate store added mid-run ($alternate_store) was accepted" "$output"
+  elif [[ "$output" == *"now borrows objects from another store"* && "$output" == *"this checkout may be partly moved"* && "$output" == *"restore the copy at $DOTFILES_BACKUP_DIR/"* ]]; then
+    record_pass "an alternate store added mid-run ($alternate_store) stops the final proof with recovery guidance"
+  else
+    record_fail "alternate store diagnostic was missing ($alternate_store)" "$output"
+  fi
+done
+
+# A pack marked .keep mid-run keeps old commits through gc.
+fresh_checkout "$checkout"
+git -C "$checkout" repack -adq
+# shellcheck disable=SC2016 # expanded by the wrapper's sh -c
+keep_packs='for pack in .git/objects/pack/*.pack; do : >"${pack%.pack}.keep"; done'
+if output=$(ADOPT_FIXTURE_BEFORE_GC="$keep_packs" run_adopt_shimmed "$checkout" "$new_root" 2>&1); then
+  record_fail "a pack kept mid-run was accepted" "$output"
+elif [[ "$output" == *"commits outside every ref survived"* && "$output" == *"this checkout may be partly moved"* && "$output" == *"restore the copy at $DOTFILES_BACKUP_DIR/"* ]]; then
+  record_pass "a pack kept mid-run stops the final proof with recovery guidance"
+else
+  record_fail "kept pack diagnostic was missing" "$output"
+fi
+
+# A pack holding only new commits, marked .keep mid-run, passes the commit
+# checks but would make the next run refuse; the final proof must stop.
+fresh_checkout "$checkout"
+# shellcheck disable=SC2016 # expanded by the wrapper's sh -c
+keep_new_packs='"$ADOPT_FIXTURE_REAL_GIT" repack -adq && for pack in .git/objects/pack/*.pack; do : >"${pack%.pack}.keep"; done'
+if output=$(ADOPT_FIXTURE_BEFORE_GC="$keep_new_packs" run_adopt_shimmed "$checkout" "$new_root" 2>&1); then
+  record_fail "a new-history pack kept mid-run was accepted" "$output"
+elif [[ "$output" == *"packs were marked .keep during adoption"* && "$output" == *"this checkout may be partly moved"* ]]; then
+  record_pass "a new-history pack kept mid-run stops the final proof"
+else
+  record_fail "new-history kept pack diagnostic was missing" "$output"
+fi
+
+# Another Git process that creates or advances a branch after the copy: the
+# branch must survive in place with its new commit, and the run must stop.
+late_record="$fixture_root/late-commit"
+# shellcheck disable=SC2016 # expanded by the wrapper's sh -c
+create_late='c=$("$ADOPT_FIXTURE_REAL_GIT" commit-tree -p "$ADOPT_FIXTURE_PARENT" -m late "$ADOPT_FIXTURE_PARENT^{tree}") && "$ADOPT_FIXTURE_REAL_GIT" update-ref "$ADOPT_FIXTURE_BRANCH" "$c" && printf "%s\n" "$c" >"$ADOPT_FIXTURE_RECORD"'
+for late_case in "refs/heads/late $old_main appeared during adoption" "refs/heads/feature refs/heads/feature could not update origin's tracking refs and the old local branches"; do
+  read -r late_branch late_parent late_expected <<<"$late_case"
+  fresh_checkout "$checkout"
+  rm -f -- "$late_record"
+  if output=$(ADOPT_FIXTURE_AFTER_CHECKOUT="$create_late" ADOPT_FIXTURE_PARENT="$late_parent" ADOPT_FIXTURE_BRANCH="$late_branch" ADOPT_FIXTURE_RECORD="$late_record" run_adopt_shimmed "$checkout" "$new_root" 2>&1); then
+    record_fail "$late_branch changed mid-run was accepted" "$output"
+  elif [[ "$output" == *"$late_expected"* && "$output" == *"this checkout may be partly moved"* && -s "$late_record" ]] &&
+    [[ "$(git -C "$checkout" rev-parse --verify "$late_branch")" == "$(cat "$late_record")" ]] &&
+    git -C "$checkout" cat-file -e "$(cat "$late_record")^{commit}"; then
+    record_pass "$late_branch changed mid-run stops the run and keeps its commit"
+  else
+    record_fail "$late_branch changed mid-run was not preserved" "$output"
+  fi
+done
+
+# A checkout that moved main yet reported failure must not be told to force a
+# checkout of main, which would no longer restore the previous files.
+fresh_checkout "$checkout"
+if output=$(ADOPT_FIXTURE_FAIL_AFTER_CHECKOUT=1 run_adopt_shimmed "$checkout" "$new_root" 2>&1); then
+  record_fail "a checkout that reported failure was accepted" "$output"
+elif [[ "$output" == *"main no longer holds its previous commit"* && "$output" != *"checkout --force"* && "$output" == *"this checkout may be partly moved"* ]]; then
+  record_pass "a main moved by a failing checkout gets its own diagnosis"
+else
+  record_fail "moved-main diagnostic was missing or wrong" "$output"
+fi
+
+# A symlink elsewhere in the Git directory: the copy must hold the file it
+# points at, not the link, so the copy stands on its own.
+fresh_checkout "$partial"
+outside_file="$fixture_root/outside-description"
+printf '%s\n' 'kept outside' >"$outside_file"
+rm -f -- "$partial/.git/description"
+ln -s "$outside_file" "$partial/.git/description"
+if ! output=$(run_adopt "$partial" "$new_root" 2>&1); then
+  record_fail "a Git directory holding a symlink did not adopt" "$output"
+else
+  linked_copy=$(printf '%s\n' "$output" | sed -n 's/^adopt-new-history: copied the Git directory to //p')
+  if [[ -n "$linked_copy" && -f "$linked_copy/description" && ! -L "$linked_copy/description" && -z "$(find "$linked_copy" -type l)" ]] &&
+    [[ "$(cat "$linked_copy/description")" == 'kept outside' ]]; then
+    record_pass "the copy holds the files symlinks point at, not the links"
+  else
+    record_fail "the copy kept a symlink" "$output"
+  fi
+fi
+
+# An object store reached through a symlink may belong to another repository,
+# whose own commits adoption would prune; it is refused before anything runs.
+fresh_checkout "$partial"
+shared_store="$fixture_root/shared-objects"
+rm -rf -- "$shared_store" "$fixture_root/sharer"
+mv "$partial/.git/objects" "$shared_store"
+ln -s "$shared_store" "$partial/.git/objects"
+git init -q "$fixture_root/sharer"
+rm -rf -- "$fixture_root/sharer/.git/objects"
+ln -s "$shared_store" "$fixture_root/sharer/.git/objects"
+commit_in "$fixture_root/sharer" 'only in the sharing repository'
+sharer_only=$(git -C "$fixture_root/sharer" rev-parse HEAD)
+partial_before=$(refs_of "$partial")
+if output=$(run_adopt "$partial" "$new_root" 2>&1); then
+  record_fail "an object store reached through a symlink was accepted" "$output"
+elif [[ "$output" == *"object store is reached through symlinks"* && "$(refs_of "$partial")" == "$partial_before" ]] &&
+  git -C "$fixture_root/sharer" cat-file -e "$sharer_only^{commit}"; then
+  record_pass "an object store reached through a symlink is refused and the sharing repository keeps its commits"
+else
+  record_fail "symlinked object store diagnostic was missing or the store changed" "$output"
+fi
+
+printf '\nadopt-new-history tests: %d passed, %d failed\n' "$pass" "$fail"
+[[ "$fail" -eq 0 ]]

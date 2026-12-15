@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+# Move this checkout from a replaced history to the one origin now holds.
+#
+# Usage: adopt-new-history NEW_ROOT_SHA
+#
+# Run once per checkout after origin's history restarts from NEW_ROOT_SHA. The
+# script changes no ref until the checkout is clean and self-contained, every
+# branch on origin starts at NEW_ROOT_SHA, and every commit on a local branch
+# is or was on origin. Commits reachable only from reflogs are removed from the
+# checkout and kept only in the copy described next.
+# It then copies the whole Git directory to a new private folder under
+# DOTFILES_BACKUP_DIR (default ~/Backups/dotfiles), verifies the copy, and
+# prints how to restore it into a new folder. Only then does it move main with
+# a checkout that refuses to overwrite ignored files, update origin's tracking
+# refs and delete local branches that do not descend from the new root in one
+# transaction, discard every unreachable object, and prove that each stored
+# commit descends from NEW_ROOT_SHA. The copy keeps everything the checkout held,
+# reflog-only commits included. A step that fails after the copy stops the run
+# and says so; running the command again continues from where it stopped. No
+# Git hook runs during adoption.
+
+set -euo pipefail
+
+readonly SCRATCH_NS="refs/adopt-new-history"
+
+# Every Git call here runs without hooks: a post-checkout or
+# reference-transaction hook could otherwise change refs, objects or files
+# between the checks and the steps they guard. -c reaches Git's own child
+# processes through GIT_CONFIG_PARAMETERS.
+git() {
+  command git -c core.hooksPath=/dev/null "$@"
+}
+
+fail() {
+  printf 'adopt-new-history: %s\n' "$*" >&2
+  exit 1
+}
+
+one_line() {
+  paste -sd ' ' -
+}
+
+# --no-deref: a symbolic ref here must go without taking its target with it.
+clear_scratch() {
+  git for-each-ref --format='delete %(refname)' "$SCRATCH_NS/" | git update-ref --no-deref --stdin
+}
+
+# Before the copy: nothing has changed yet.
+refuse() {
+  clear_scratch
+  fail "$* (no ref changed)"
+}
+
+# After the copy: earlier steps may already have moved this checkout. main()
+# sets new_root and backup before any step can call this.
+stopped() {
+  fail "$*; this checkout may be partly moved. Fix the cause and run 'just adopt-new-history $new_root' again, which continues from here, or restore the copy at $backup with the command printed above"
+}
+
+preflight() {
+  local shallow objects object_links alternates pack_dir keeps branch state stash worktrees remotes refs
+
+  shallow=$(git rev-parse --is-shallow-repository) || fail "could not inspect repository history"
+  [[ "$shallow" == false ]] || fail "history is shallow; run 'git fetch --unshallow' first"
+
+  # The Git directory copy must hold every object itself, not point elsewhere,
+  # and pruning must touch no store another repository may share. find lists
+  # the objects folder itself when it is a symlink.
+  objects=$(git rev-parse --git-path objects) || fail "could not locate the objects folder"
+  object_links=$(find "$objects" -type l) || fail "could not inspect $objects"
+  [[ -z "$object_links" ]] || fail "the object store is reached through symlinks, so another repository may share it and adoption would prune it: $(printf '%s\n' "$object_links" | one_line)"
+  alternates=$(git rev-parse --git-path objects/info/alternates) || fail "could not locate the alternates file"
+  if [[ -s "$alternates" ]]; then
+    fail "this checkout borrows objects from another store ($alternates); run 'git repack -a -d', then delete that file"
+  fi
+  # git gc never repacks or prunes a pack marked .keep, so its old commits
+  # would outlive adoption.
+  pack_dir=$(git rev-parse --git-path objects/pack) || fail "could not locate the pack folder"
+  keeps=$(find "$pack_dir" -name '*.keep') || fail "could not inspect $pack_dir"
+  [[ -z "$keeps" ]] || fail "packs marked .keep would keep the old history; delete these files first: $(printf '%s\n' "$keeps" | one_line)"
+
+  branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || fail "HEAD is detached; switch to main first"
+  [[ "$branch" == main ]] || fail "checked out on $branch; switch to main first"
+
+  state=$(git status --porcelain=v1 --untracked-files=normal) || fail "could not inspect checkout state"
+  [[ -z "$state" ]] || fail "checkout is dirty; commit, push, or remove every change first"
+
+  stash=$(git stash list) || fail "could not list stash entries"
+  [[ -z "$stash" ]] || fail "stash entries exist; apply or drop them first"
+
+  worktrees=$(git worktree list --porcelain | awk '/^worktree /{n++} END {print n + 0}') || fail "could not list worktrees"
+  [[ "$worktrees" -eq 1 ]] || fail "other worktrees exist; remove them first (git worktree list)"
+
+  remotes=$(git remote) || fail "could not list remotes"
+  [[ "$remotes" == origin ]] || fail "origin must be the only remote; found: $(printf '%s\n' "$remotes" | one_line)"
+
+  # Tags, notes, stash and other remotes would keep the replaced history alive.
+  refs=$(git for-each-ref --format='%(refname)' | awk '!/^refs\/(heads|remotes\/origin)\//') || fail "could not list refs"
+  [[ -z "$refs" ]] || fail "refs outside local and origin branches keep the old history; remove them first: $(printf '%s\n' "$refs" | one_line)"
+}
+
+# Fetch every origin branch into the scratch namespace and require each one to
+# start at the new root, so no old-history branch can arrive after the move.
+fetch_and_check() {
+  local new_root=$1 refs ref roots bad=""
+
+  # --no-auto-maintenance: automatic gc here could expire reflogs and prune
+  # reflog-only commits before the copy keeps them.
+  git fetch --quiet --no-auto-maintenance --no-tags --no-write-fetch-head --refmap= origin "+refs/heads/*:$SCRATCH_NS/*" || refuse "could not fetch origin's branches"
+  git rev-parse --quiet --verify "$SCRATCH_NS/main^{commit}" >/dev/null || refuse "origin has no main branch"
+  refs=$(git for-each-ref --format='%(refname)' "$SCRATCH_NS/") || refuse "could not list origin's fetched branches"
+  while IFS= read -r ref; do
+    roots=$(git rev-list --max-parents=0 "$ref") || refuse "could not read the roots of $ref"
+    [[ "$roots" == "$new_root" ]] || bad+=" ${ref#"$SCRATCH_NS"/}"
+  done <<<"$refs"
+  if [[ -n "$bad" ]]; then
+    refuse "origin branches do not start at $new_root:$bad; check the SHA and origin's URL"
+  fi
+}
+
+# Every commit on a local branch must be on origin. A branch already on the new
+# history survives adoption, so it counts only origin's current branches: the
+# ref swap deletes a tracking ref origin no longer has, and a rerun must judge
+# the branch as this run does. A branch on the replaced history is deleted, so
+# its commits also count when origin's tracking refs hold or held them (the
+# reflogs keep the old main tip after a fetch moved origin/main). This is an
+# early refusal only; the Git directory copy is what keeps local work
+# recoverable.
+check_pushed() {
+  local new_root=$1 branches tracking ref log sha entries status unpushed
+  local -a retained=() replaced=() once_pushed=()
+
+  branches=$(git for-each-ref --format='%(refname)' refs/heads/) || refuse "could not list local branches"
+  while IFS= read -r ref; do
+    [[ -n "$ref" ]] || continue
+    status=0
+    git merge-base --is-ancestor "$new_root" "$ref" || status=$?
+    case "$status" in
+      0) retained+=("$ref") ;;
+      1) replaced+=("$ref") ;;
+      *) refuse "could not check whether $ref descends from $new_root" ;;
+    esac
+  done <<<"$branches"
+
+  if [[ ${#retained[@]} -gt 0 ]]; then
+    unpushed=$(git rev-list "${retained[@]}" --not --glob="$SCRATCH_NS/*") || refuse "could not compare local branches with origin"
+    [[ -z "$unpushed" ]] || refuse "$(printf '%s\n' "$unpushed" | wc -l | tr -d ' ') commit(s) on local branches already on the new history are on none of origin's current branches; push them or delete their branches first"
+  fi
+  [[ ${#replaced[@]} -gt 0 ]] || return 0
+
+  tracking=$(git for-each-ref --format='%(refname)' refs/remotes/origin/) || refuse "could not list origin's tracking refs"
+  while IFS= read -r ref; do
+    [[ -n "$ref" ]] || continue
+    git reflog exists "$ref" || continue
+    log=$(git reflog show --format=%H "$ref" --) || refuse "could not read the reflog of $ref"
+    entries=0
+    while IFS= read -r sha; do
+      [[ -n "$sha" ]] || continue
+      once_pushed+=("^$sha")
+      entries=$((entries + 1))
+    done <<<"$log"
+    # Each entry lists only the value it moved to. ref@{N}, N the entry count,
+    # is the value before the oldest one, which after an expiry may be the old
+    # main tip; when that entry created the ref, Git gives the entry's own
+    # value instead, which the loop above already counted.
+    if [[ "$entries" -gt 0 ]] && sha=$(git rev-parse --verify --quiet "$ref@{$entries}" 2>/dev/null); then
+      once_pushed+=("^$sha")
+    fi
+  done <<<"$tracking"
+  # The exclusions come before --not, which would otherwise negate them twice.
+  # The new origin's branches hold only descendants of the new root, which no
+  # replaced branch reaches, so only the tracking refs and reflogs count here.
+  unpushed=$(git rev-list "${replaced[@]}" ${once_pushed[@]+"${once_pushed[@]}"} --not --remotes=origin) ||
+    refuse "could not compare local branches with origin"
+  [[ -z "$unpushed" ]] || refuse "$(printf '%s\n' "$unpushed" | wc -l | tr -d ' ') local commit(s) were never on an origin branch; push them or delete their branches first"
+}
+
+backup_git_dir() {
+  local root=$1 git_dir backup_root backup links
+  git_dir=$(git rev-parse --absolute-git-dir) || refuse "could not resolve the Git directory"
+  backup_root=${DOTFILES_BACKUP_DIR:-$HOME/Backups/dotfiles}
+  mkdir -p -- "$backup_root" || refuse "could not create $backup_root"
+  backup=$(mktemp -d "$backup_root/adopt-new-history.XXXXXX") || refuse "could not create a backup folder under $backup_root"
+  backup=$(cd -- "$backup" && pwd -P)
+  case "$backup/" in
+    "$root"/*) refuse "backup folder $backup is inside the checkout; set DOTFILES_BACKUP_DIR elsewhere" ;;
+  esac
+  # -L copies what each symlink points at, such as an objects folder kept
+  # elsewhere, so pruning that folder later cannot empty the copy; the find
+  # proves no link survived. A dangling link fails the copy.
+  cp -RLp -- "$git_dir" "$backup/git" || refuse "could not copy $git_dir to $backup"
+  links=$(find "$backup/git" -type l) || refuse "could not inspect the copy at $backup/git"
+  [[ -z "$links" ]] || refuse "the copy at $backup/git still holds symlinks, so it would not keep its own objects: $(printf '%s\n' "$links" | one_line)"
+  git --git-dir="$backup/git" fsck --no-progress --connectivity-only >/dev/null 2>&1 || refuse "the copy at $backup/git failed git fsck"
+  [[ "$(git --git-dir="$backup/git" for-each-ref --format='%(objectname) %(refname)')" == "$(git for-each-ref --format='%(objectname) %(refname)')" ]] ||
+    refuse "the copy at $backup/git does not hold the same refs"
+  printf '%s\n' "$backup/git"
+}
+
+# Move main to origin's main. Unlike reset, checkout refuses to overwrite
+# ignored files, judging paths the way this filesystem does. Git can also fail
+# after writing the new tree (a stale lock on main or HEAD), so the result is
+# read back rather than assumed.
+move_main() {
+  local old_main=$1 head state
+  git checkout --quiet --no-overwrite-ignore -B main "$SCRATCH_NS/main" && return 0
+  head=$(git rev-parse --verify HEAD) || stopped "could not read HEAD after a failed checkout"
+  state=$(git status --porcelain=v1 --untracked-files=no) || stopped "could not inspect the checkout after a failed checkout"
+  if [[ "$head" == "$old_main" ]]; then
+    [[ -n "$state" ]] || refuse "Git would not move main, for the reason it gave above, such as files sitting where origin's main tracks paths; fix that and run again"
+    stopped "Git wrote origin's files but could not move main, for the reason it gave above. Remove the stale lock it names and run 'git checkout --force main' to put the previous files back"
+  fi
+  stopped "main no longer holds its previous commit, yet Git reported the failure above; check 'git status' and keep any changes you need before running again"
+}
+
+# Point origin's tracking refs at the fetched branches and delete the local
+# branches that do not descend from the new root. The whole input is built
+# before update-ref starts, and one update-ref call is one transaction, so a
+# branch never loses its tracking ref, and with it the evidence that it was
+# pushed, unless it is deleted too. origin/HEAD stays out of the transaction,
+# because deleting a symbolic ref there would delete its target instead.
+# Branches are deleted only at the commit they held when checked and copied
+# (main() sets branch_snapshot before the copy), so one another Git process
+# created or moved since then stops the run and stays in place.
+update_refs() {
+  local branches tracking fetched names="" commands="" ref oid name status checked head_target
+  branches=$(git for-each-ref --format='%(refname)' refs/heads/) || stopped "could not list local branches"
+  while IFS= read -r ref; do
+    [[ -n "$ref" && "$ref" != refs/heads/main ]] || continue
+    checked=$(printf '%s\n' "$branch_snapshot" | awk -v ref="$ref" '$2 == ref {print $1}')
+    [[ -n "$checked" ]] || stopped "branch $ref appeared during adoption and was neither checked nor copied, so it was left in place; close other Git tools on this checkout"
+    status=0
+    git merge-base --is-ancestor "$new_root" "$ref" || status=$?
+    case "$status" in
+      0) ;;
+      1) commands+="delete $ref $checked"$'\n' ;;
+      *) stopped "could not check whether $ref descends from $new_root" ;;
+    esac
+  done <<<"$branches"
+  tracking=$(git for-each-ref --format='%(refname)' refs/remotes/origin/) || stopped "could not list origin's tracking refs"
+  fetched=$(git for-each-ref --format='%(refname) %(objectname)' "$SCRATCH_NS/") || stopped "could not list origin's fetched branches"
+  while read -r ref oid; do
+    [[ -n "$ref" ]] || continue
+    name=${ref#"$SCRATCH_NS"/}
+    names+=$'\n'"$name"
+    commands+="update refs/remotes/origin/$name $oid"$'\n'
+  done <<<"$fetched"
+  while IFS= read -r ref; do
+    [[ -n "$ref" && "$ref" != refs/remotes/origin/HEAD ]] || continue
+    name=${ref#refs/remotes/origin/}
+    [[ "$names"$'\n' == *$'\n'"$name"$'\n'* ]] || commands+="delete $ref"$'\n'
+  done <<<"$tracking"
+  printf '%s' "$commands" | git update-ref --no-deref --stdin || stopped "could not update origin's tracking refs and the old local branches, for the reason Git gave above, such as a branch another Git process moved during adoption"
+
+  head_target=$(git symbolic-ref --quiet refs/remotes/origin/HEAD) || head_target=""
+  if [[ -n "$head_target" && "$head_target" != refs/remotes/origin/main ]]; then
+    git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || stopped "could not point origin/HEAD at origin/main"
+  fi
+}
+
+main() {
+  local new_root=${1:-} var root alternates pack_dir keeps branch_snapshot old_roots old_main backup recovery stored reachable roots old_root
+
+  if [[ $# -ne 1 ]] || ! [[ "$new_root" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    fail "usage: just adopt-new-history <full SHA of the new root commit>"
+  fi
+  # These point Git at a repository, index or object store other than the one
+  # the Git directory copy would hold, so the copy could pass its checks
+  # without the old commits.
+  for var in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE; do
+    [[ -z "${!var:-}" ]] || fail "$var is set, which points Git away from this checkout's own repository; unset it first"
+  done
+  root=$(git rev-parse --show-toplevel 2>/dev/null) || fail "not inside a Git checkout"
+  root=$(cd -- "$root" && pwd -P)
+  cd "$root"
+
+  # Each run fetches its own scratch refs; discard any an interrupted run left.
+  clear_scratch
+  preflight
+  old_roots=$(git rev-list --max-parents=0 --all) || fail "could not list the current root commits"
+  fetch_and_check "$new_root"
+  check_pushed "$new_root"
+  old_main=$(git rev-parse --verify HEAD) || refuse "could not read main"
+  branch_snapshot=$(git for-each-ref --format='%(objectname) %(refname)' refs/heads/) || refuse "could not list local branches"
+  backup=$(backup_git_dir "$root")
+  recovery="$(dirname -- "$backup")/checkout"
+  printf 'adopt-new-history: copied the Git directory to %s\n' "$backup" >&2
+  printf 'adopt-new-history: to get the old checkout back in a new folder, run: mkdir %q && cp -a %q %q && git -C %q restore .\n' \
+    "$recovery" "$backup" "$recovery/.git" "$recovery" >&2
+
+  move_main "$old_main"
+  update_refs
+  clear_scratch || stopped "could not delete the scratch refs under $SCRATCH_NS"
+  if git rev-parse --quiet --verify ORIG_HEAD >/dev/null; then
+    git update-ref -d ORIG_HEAD || stopped "could not delete ORIG_HEAD"
+  fi
+  git reflog expire --expire=now --expire-unreachable=now --all || stopped "could not expire the reflogs"
+  git gc --quiet --prune=now || stopped "could not prune unreachable objects"
+
+  # A hook run by the checkout above can add an alternate store after the
+  # preflight; whatever it holds, the checkout no longer stands on its own.
+  alternates=$(git rev-parse --git-path objects/info/alternates) || stopped "could not locate the alternates file"
+  [[ ! -s "$alternates" ]] || stopped "this checkout now borrows objects from another store ($alternates)"
+  # Every stored commit must be reachable from a ref, and every ref must start
+  # at the new root.
+  stored=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' | awk '$1 == "commit" {print $2}' | sort) || stopped "could not list stored commits"
+  reachable=$(git rev-list --all | sort) || stopped "could not list reachable commits"
+  [[ "$stored" == "$reachable" ]] || stopped "commits outside every ref survived"
+  roots=$(git rev-list --max-parents=0 --all) || stopped "could not list the remaining root commits"
+  [[ "$roots" == "$new_root" ]] || stopped "refs still start at $(printf '%s\n' "$roots" | one_line), not only $new_root"
+  while IFS= read -r old_root; do
+    [[ -z "$old_root" || "$old_root" == "$new_root" ]] && continue
+    if git cat-file -e "$old_root^{commit}" 2>/dev/null; then
+      stopped "old root commit $old_root is still stored"
+    fi
+  done <<<"$old_roots"
+  # A pack marked .keep during the run, even one holding only new commits,
+  # would make the next run refuse this checkout.
+  pack_dir=$(git rev-parse --git-path objects/pack) || stopped "could not locate the pack folder"
+  keeps=$(find "$pack_dir" -name '*.keep') || stopped "could not inspect $pack_dir"
+  [[ -z "$keeps" ]] || stopped "packs were marked .keep during adoption: $(printf '%s\n' "$keeps" | one_line)"
+
+  printf 'adopt-new-history: main is %s, and every stored commit descends from %s\n' "$(git rev-parse HEAD)" "$new_root"
+}
+
+main "$@"

@@ -49,21 +49,21 @@ url = "https://github.com/argoproj/argo-cd/releases/download/v3.6.6/argocd-darwi
 url_api = "https://api.github.com/repos/argoproj/argo-cd/releases/assets/857853108"
 
 [[tools.awscli]]
-version = "2.43.7"
+version = "2.44.0"
 backend = "aqua:aws/aws-cli"
-specifiers = ["2.43.7"]
+specifiers = ["2.44.0"]
 
 [tools.awscli."platforms.linux-arm64"]
-checksum = "sha256:823285d1dfb9ed0f1df8a5ac28591a58d574fbf4680df53d74452e9a44937557"
-url = "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.43.7.zip"
+checksum = "sha256:2fbfc895601ef6c136a4d21e36e866334103377251f773a3d3303b64e7024450"
+url = "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.44.0.zip"
 
 [tools.awscli."platforms.linux-x64"]
-checksum = "sha256:392c068dbe744158b8d78b799d45ce2cab314718a59c52ca87f1a023351260c7"
-url = "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.43.7.zip"
+checksum = "sha256:69a1b056e16e7900df1995097187c658e3ecc4230f69592933537e4e027baade"
+url = "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.44.0.zip"
 
 [tools.awscli."platforms.macos-arm64"]
-checksum = "sha256:1b127928d0ab5383fbeba6af3ce03adb67b43d8a8d068c4873efbe9c627a8958"
-url = "https://awscli.amazonaws.com/AWSCLIV2-2.43.7.pkg"
+checksum = "sha256:5044a0baa0a079b12519e75e5c3d52fdb90ca259a1c4d33777ae7889180c941c"
+url = "https://awscli.amazonaws.com/AWSCLIV2-2.44.0.pkg"
 
 [[tools.biome]]
 version = "2.6.11"
@@ -244,27 +244,27 @@ checksum = "sha256:f8ef0f6142abfdfed75eecd5fab7acc6a324ab3424a85c8b38dd4ad877dc7
 url = "https://dl.deno.land/release/v2.9.9/deno-aarch64-apple-darwin.zip"
 
 [[tools.doctl]]
-version = "2.17.0"
+version = "2.18.0"
 backend = "aqua:digitalocean/doctl"
-specifiers = ["2.17.0"]
+specifiers = ["2.18.0"]
 
 [tools.doctl."platforms.linux-arm64"]
-checksum = "sha256:d1605b496bcf0ee3a34e3188f931f6b3e616621a872f8000d7d20b94f8939b90"
+checksum = "sha256:05bb9befc1a39de5c4c5a5a9049a6a690ae36dd07d04439fe5faa334f11b0ae7"
 checksum_source = "mise-versions"
-url = "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/861793130"
+url = "https://github.com/digitalocean/doctl/releases/download/v2.18.0/doctl-2.18.0-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/880296136"
 
 [tools.doctl."platforms.linux-x64"]
-checksum = "sha256:55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de"
+checksum = "sha256:654193c1711c1b6941c575241328d4db251500a54db938d6d7640f852c9045bc"
 checksum_source = "mise-versions"
-url = "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-amd64.tar.gz"
-url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/861793040"
+url = "https://github.com/digitalocean/doctl/releases/download/v2.18.0/doctl-2.18.0-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/880296342"
 
 [tools.doctl."platforms.macos-arm64"]
-checksum = "sha256:be8edb079c037f67b08efe247dc2adf58047f34b144b821cc57941137c30db73"
+checksum = "sha256:32a09fff900e30b56fa9294ab50a26c95eedec2e2437b0d732c30a11d7aa4b4b"
 checksum_source = "mise-versions"
-url = "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/861793042"
+url = "https://github.com/digitalocean/doctl/releases/download/v2.18.0/doctl-2.18.0-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/880296137"
 
 [[tools.eksctl]]
 version = "0.234.0"
@@ -352,27 +352,27 @@ url_api = "https://api.github.com/repos/fluxcd/flux2/releases/assets/860545793"
 provenance = "cosign"
 
 [[tools.flyctl]]
-version = "0.5.33"
+version = "0.5.34"
 backend = "aqua:superfly/flyctl"
-specifiers = ["0.5.33"]
+specifiers = ["0.5.34"]
 
 [tools.flyctl."platforms.linux-arm64"]
-checksum = "sha256:bdc103ea44b3db4f09321fec49991616a65ad16d2ac22d8e3270eca6463ad036"
+checksum = "sha256:3a54f617404507ab0717cbc5d2c172b2deaf0aa866180a124883693d0bccb252"
 checksum_source = "mise-versions"
-url = "https://github.com/superfly/flyctl/releases/download/v0.5.33/flyctl_0.5.33_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/872557669"
+url = "https://github.com/superfly/flyctl/releases/download/v0.5.34/flyctl_0.5.34_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/881297050"
 
 [tools.flyctl."platforms.linux-x64"]
-checksum = "sha256:56468699d01cdc278ad5b6269e7f5f74bc0ab63863f96c4c1b8f0873881d6a57"
+checksum = "sha256:31e447861bd68f2278c778eacecac8bd69490cc8f09a3c490e2312ad67909942"
 checksum_source = "mise-versions"
-url = "https://github.com/superfly/flyctl/releases/download/v0.5.33/flyctl_0.5.33_Linux_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/872557672"
+url = "https://github.com/superfly/flyctl/releases/download/v0.5.34/flyctl_0.5.34_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/881297047"
 
 [tools.flyctl."platforms.macos-arm64"]
-checksum = "sha256:84b779ff94950c996f39d5978eed7418eab8d127e917168903e54cd5d5e23305"
+checksum = "sha256:c682ec6962022ea03a1e5a8a8a14d6a84b8ecf5318a56574d8b6971013014787"
 checksum_source = "mise-versions"
-url = "https://github.com/superfly/flyctl/releases/download/v0.5.33/flyctl_0.5.33_macOS_arm64.tar.gz"
-url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/872557676"
+url = "https://github.com/superfly/flyctl/releases/download/v0.5.34/flyctl_0.5.34_macOS_arm64.tar.gz"
+url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/881297040"
 
 [[tools.gh]]
 version = "2.107.0"
@@ -444,24 +444,24 @@ url = "https://github.com/terror/just-lsp/releases/download/0.13.1/just-lsp-0.13
 url_api = "https://api.github.com/repos/terror/just-lsp/releases/assets/867744762"
 
 [[tools.glab]]
-version = "1.138.0"
+version = "1.139.0"
 backend = "gitlab:gitlab-org/cli"
-specifiers = ["1.138.0"]
+specifiers = ["1.139.0"]
 
 [tools.glab."platforms.linux-arm64"]
-checksum = "sha256:568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93"
-url = "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_arm64.tar.gz"
-url_api = "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1%2E138%2E0/glab_1%2E138%2E0_linux_arm64%2Etar%2Egz"
+checksum = "sha256:6c280a43a65e65ea7fa61a3007dcf80a62815f9dc14b55f03991a33f70324c6e"
+url = "https://gitlab.com/gitlab-org/cli/-/releases/v1.139.0/downloads/glab_1.139.0_linux_arm64.tar.gz"
+url_api = "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1%2E139%2E0/glab_1%2E139%2E0_linux_arm64%2Etar%2Egz"
 
 [tools.glab."platforms.linux-x64"]
-checksum = "sha256:e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971"
-url = "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_amd64.tar.gz"
-url_api = "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1%2E138%2E0/glab_1%2E138%2E0_linux_amd64%2Etar%2Egz"
+checksum = "sha256:29450bcad663009f2d8ba8cd22ecf0898ab57b78e73ec4761bdf3d957665c0ba"
+url = "https://gitlab.com/gitlab-org/cli/-/releases/v1.139.0/downloads/glab_1.139.0_linux_amd64.tar.gz"
+url_api = "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1%2E139%2E0/glab_1%2E139%2E0_linux_amd64%2Etar%2Egz"
 
 [tools.glab."platforms.macos-arm64"]
-checksum = "sha256:cb55e007079663a9a5ecb76dc18e546b8c516d187c2d05db500ab5cae9135c18"
-url = "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_darwin_arm64.tar.gz"
-url_api = "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1%2E138%2E0/glab_1%2E138%2E0_darwin_arm64%2Etar%2Egz"
+checksum = "sha256:29d99245accde3b4d20db2ca4cff3f5cb52fa53dde7622ea1582475fc6efee84"
+url = "https://gitlab.com/gitlab-org/cli/-/releases/v1.139.0/downloads/glab_1.139.0_darwin_arm64.tar.gz"
+url_api = "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1%2E139%2E0/glab_1%2E139%2E0_darwin_arm64%2Etar%2Egz"
 
 [[tools.go]]
 version = "1.27.5"

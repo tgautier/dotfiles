@@ -26,5 +26,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- mise no longer rewrites the tracked `config/mise/mise.lock` while installing tools: `config/mise/config.toml` sets `locked = true` for its global scope, so only `just update-mise` (which lifts locked mode for its upgrade) and `just mise-lock` write the lock, and `just lint-mise` checks both settings and proves on a copy that a plain install leaves the lock unchanged while project pins still resolve. A command-line version the lock does not hold, as in `mise x tool@1.2.3`, now needs `MISE_LOCKED=0`, and the new read-only `just mise-outdated` lists newer tool releases the way `just update-mise` sees them (#12).
 - `config/mise/mise.lock` also covers linux-arm64, as `lockfile_platforms` in `config/mise/config.toml` now declares, so `just test-mise-linux` installs every pinned tool natively on an Apple Silicon Mac instead of failing under `--locked` (#6).
 - The missing-package warning in `just setup` on Linux passes `-` to `paste`, which BSD `paste` requires, so its fixture test passes on macOS.

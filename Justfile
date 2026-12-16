@@ -986,9 +986,65 @@ lint-brewfile:
         echo "Brewfile real overlay merge OK: $profile"
     done
 
-# Validate mise config
+# Validate mise config, and check that mise reads the tracked config as locked
+# to its lock for the global scope only: installs then never rewrite
+# config/mise/mise.lock. MISE_LOCKED and MISE_LOCKED_SCOPES are dropped so an
+# override in the caller's environment cannot hide a missing setting. Then it
+# proves both behaviours on a copy of the config and lock, using the pinned
+# Python, which it requires installed so nothing is downloaded: a plain install
+# leaves a lock missing another platform's Python entry byte-identical (the
+# default mode writes that entry back), and a project pinning Python still
+# resolves it with no project lock (a locked project scope refuses it).
 lint-mise:
+    #!/usr/bin/env bash
+    set -euo pipefail
     mise config ls
+    mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
+    config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
+    read_setting() { (cd / && env -u MISE_LOCKED -u MISE_LOCKED_SCOPES MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" settings get "$1"); }
+    locked=$(read_setting locked)
+    scopes=$(read_setting locked_scopes)
+    if [[ "$locked" != true || "$scopes" != '["global"]' ]]; then
+        echo "lint-mise: $config must set locked = true and locked_scopes = [\"global\"]; mise reads locked=$locked locked_scopes=$scopes" >&2
+        exit 1
+    fi
+    # The TOML-aware pin reader, run through _python, which first fails with
+    # the 'run just setup' remedy when the pinned Python is not installed, so
+    # the probes below never download one. Any valid spelling of the pin works.
+    pin_entry=$({{ python }} {{ quote(dotfiles_dir / "tests/mise_python_pin.py") }} "$config" {{ quote(dotfiles_dir / "config/mise/mise.lock") }})
+    pin=${pin_entry%%$'\n'*}
+    if [[ -z "$pin" ]]; then
+        echo "lint-mise: could not read the python pin from $config" >&2
+        exit 1
+    fi
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cp "$config" {{ quote(dotfiles_dir / "config/mise/mise.lock") }} "$work/"
+    case "$(uname -s)-$(uname -m)" in
+        Linux-aarch64 | Linux-arm64) other=linux-x64 ;;
+        *) other=linux-arm64 ;;
+    esac
+    header="[tools.python.\"platforms.$other\"]"
+    awk -v header="$header" '$0 == header { skip = 1 } skip && /^$/ { skip = 0; next } !skip' "$work/mise.lock" > "$work/trimmed"
+    if grep -qxF "$header" "$work/trimmed" || ! grep -qxF "$header" "$work/mise.lock"; then
+        echo "lint-mise: could not remove $header from the lock copy" >&2
+        exit 1
+    fi
+    mv "$work/trimmed" "$work/mise.lock"
+    cp "$work/mise.lock" "$work/expected"
+    in_copy() { env -u MISE_LOCKED -u MISE_LOCKED_SCOPES -u MISE_PYTHON_VERSION MISE_GLOBAL_CONFIG_FILE="$work/config.toml" "$mise_bin" "$@"; }
+    (cd / && in_copy install python) >/dev/null
+    if ! cmp -s "$work/expected" "$work/mise.lock"; then
+        echo "lint-mise: a plain mise install rewrote the lock; installs must leave it unchanged" >&2
+        exit 1
+    fi
+    mkdir "$work/project"
+    printf '[tools]\npython = "%s"\n' "$pin" > "$work/project/mise.toml"
+    if ! (cd "$work/project" && MISE_TRUSTED_CONFIG_PATHS="$work/project" in_copy which python) >/dev/null; then
+        echo "lint-mise: a project pinning python $pin no longer resolves; locked mode must cover the global scope only" >&2
+        exit 1
+    fi
+    echo "lint-mise: installs resolve from the lock and leave it unchanged; project tools stay unlocked"
 
 # Reject secret-shaped content in the mise config. This file is deployed as a
 # SYMLINK into this public checkout (see docs/chezmoi-targets.tsv), so mise
@@ -1231,6 +1287,18 @@ update-apt:
 update-mas:
     {{ if os() == "macos" { "if command -v mas >/dev/null 2>&1; then mas upgrade; fi" } else { "true" } }}
 
+# Read-only: list the pinned tools with newer releases, for this checkout's
+# config/mise/config.toml, from / like update-mise. MISE_LOCKED=0 because the
+# config's locked mode limits `outdated` to the lock's versions, so it would
+# report every tool up to date. It exits 0 whether or not tools are outdated.
+[doc("List pinned mise tools with newer releases, without changing anything")]
+mise-outdated:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
+    config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
+    (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" outdated)
+
 # `just setup` installs mise once through mise.run and never updates it, so
 # the binary itself is updated here before the tools it manages. roborev is
 # excluded from the bump: a new global version restarts the daemon that every
@@ -1241,9 +1309,12 @@ update-mas:
 # edit.
 # `--exclude` takes one tool per flag, spelled as its config key (the full
 # backend name for roborev); a bare `roborev`, a comma list, or a backend name
-# for a tool keyed by its short name is silently ignored. An upgrade records
-# only this machine's platform in config/mise/mise.lock, so `mise-lock` then
-# refreshes every platform the lockfile covers; commit both files together.
+# for a tool keyed by its short name is silently ignored. The upgrade runs with
+# MISE_LOCKED=0, like `mise-outdated`: under the config's locked mode it sees
+# only the locked versions and reports everything up to date. An upgrade
+# records only this machine's platform in config/mise/mise.lock, so
+# `mise-lock` then refreshes every platform the lockfile covers; commit both
+# files together.
 # Both act on this checkout's config/mise/config.toml from /, like `just
 # setup`: under $HOME mise would also load the deployed config as a project
 # config, so a linked worktree would bump against the deployed pins. The [doc]
@@ -1255,8 +1326,8 @@ update-mise:
     mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
     config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
     "$mise_bin" self-update --yes
-    (cd / && MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" outdated)
-    (cd / && MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
+    {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-outdated
+    (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock
 
 # Refresh this checkout's config/mise/mise.lock for every pinned tool on the

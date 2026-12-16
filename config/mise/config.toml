@@ -2,6 +2,15 @@
 # The platforms config/mise/mise.lock covers. linux-arm64 serves Linux
 # containers on Apple Silicon, where test-mise-linux runs natively.
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
+# Resolve and install this config's tools only from config/mise/mise.lock,
+# and never write the lock while doing so. Without it, any install rewrote the
+# tracked lock, and mise versions disagree on its content. Only
+# `just update-mise` (its upgrade runs with MISE_LOCKED=0) and `just mise-lock`
+# write the lock. locked_scopes keeps other projects' tools out of this mode;
+# a version named on the command line, as in `mise x tool@1.2.3`, stays
+# locked and needs MISE_LOCKED=0 when the lock does not hold it.
+locked = true
+locked_scopes = ["global"]
 not_found_auto_install = true
 trusted_config_paths = ["~/Workspace/tgautier"]
 

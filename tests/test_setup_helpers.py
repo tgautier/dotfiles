@@ -696,14 +696,17 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.calls.touch()
         self.configs = root / "configs"
         self.configs.touch()
+        self.locked = root / "locked"
+        self.locked.touch()
         stubs = {
             # The dry run answers with FAKE_PENDING; FAKE_LOCK_STATUS fails the
-            # writing pass; `which python3` answers with FAKE_PYTHON. Each call also records its working directory and
-            # the config mise was given.
+            # writing pass; `which python3` answers with FAKE_PYTHON. Each call also records its working directory,
+            # the config mise was given, and the MISE_LOCKED it saw.
             "mise": textwrap.dedent(
                 """\
                 printf 'mise %s\\n' "$*" >> "$FAKE_CALLS"
                 printf '%s %s\\n' "$PWD" "${MISE_GLOBAL_CONFIG_FILE-unset}" >> "$FAKE_CONFIGS"
+                printf '%s\\n' "${MISE_LOCKED-unset}" >> "$FAKE_LOCKED"
                 case "$*" in
                     *--dry-run*) printf '%s\\n' "$FAKE_PENDING" ;;
                     "which python3")
@@ -724,13 +727,15 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.environment = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith("GIT_") and key not in {"BASH_ENV", "ENV"}
+            if not key.startswith("GIT_")
+            and key not in {"BASH_ENV", "ENV", "MISE_LOCKED"}
         }
         self.environment.update(
             {
                 "PATH": f"{fake_bin}{os.pathsep}{self.environment['PATH']}",
                 "FAKE_CALLS": str(self.calls),
                 "FAKE_CONFIGS": str(self.configs),
+                "FAKE_LOCKED": str(self.locked),
                 "MISE_GLOBAL_CONFIG_FILE": str(root / "deployed-config.toml"),
                 "FAKE_PENDING": "[]",
                 "FAKE_LOCK_STATUS": "0",
@@ -802,6 +807,13 @@ class MiseAndPythonGateTests(unittest.TestCase):
         scoped = f"/ {REPOSITORY.resolve() / 'config' / 'mise' / 'config.toml'}"
         self.assertEqual(
             self.configs.read_text(encoding="utf-8").splitlines()[1:], [scoped] * 4
+        )
+        # The config locks installs to the lock, so outdated and upgrade must
+        # lift locked mode or they report everything up to date. The lock
+        # refresh that follows must not inherit that override.
+        self.assertEqual(
+            self.locked.read_text(encoding="utf-8").splitlines(),
+            ["unset", "0", "0", "unset", "unset"],
         )
 
     def test_update_mise_finds_mise_in_local_bin_off_path(self) -> None:

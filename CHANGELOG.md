@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026-12-16]
+
+### Changed
+
+- mise pins awscli 2.44.0, doctl 2.18.0, flyctl 0.5.34, and glab 1.139.0, and `config/mise/mise.lock` holds their entries for every locked platform (#14).
+
 ## [2026-12-15]
 
 ### Added

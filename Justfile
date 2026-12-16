@@ -1739,33 +1739,41 @@ test-mise-linux:
 # Pin bumps usually land from macOS, where every source build succeeds, so this
 # runs test-mise-linux whenever the branch changes an input of that test. Any
 # other branch skips it and says so. Docker must be running when it triggers;
-# a missing daemon fails the gate instead of skipping it.
+# a missing daemon fails the gate instead of skipping it. It decides from the
+# staged tree, the one the test builds: under the pre-commit hook that is the
+# commit being made, and on a clean checkout it is HEAD's tree.
 [doc("Run test-mise-linux when the branch changes mise pins or lock, zshenv, the README apt list, or the test")]
 test-mise-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
     watched=(config/mise/config.toml config/mise/mise.lock config/mise/.mise zshenv tests/mise-linux.Dockerfile tests/run-mise-linux.sh)
+    if ! tree=$(git write-tree); then
+        echo "test-mise-linux: cannot write the staged tree; resolve unmerged paths first" >&2
+        exit 1
+    fi
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-mise-linux: no merge base with origin/main; running the full test"
-        exec bash tests/run-mise-linux.sh
+        exec bash tests/run-mise-linux.sh --rev "$tree"
     fi
     reason=""
-    if ! git diff --quiet "$base" -- "${watched[@]}"; then
+    if ! git diff --quiet "$base" "$tree" -- "${watched[@]}"; then
         reason="a watched file changed"
     else
         base_readme=$(mktemp)
-        trap 'rm -f -- "${base_readme:-}"' EXIT
+        trap 'rm -f -- "${base_readme:-}" "${tree_readme:-}"' EXIT
+        tree_readme=$(mktemp)
         git show "$base:README.md" >"$base_readme"
-        if [[ "$(bash tests/run-mise-linux.sh --apt-packages "$base_readme")" != "$(bash tests/run-mise-linux.sh --apt-packages README.md)" ]]; then
+        git show "$tree:README.md" >"$tree_readme"
+        if [[ "$(bash tests/run-mise-linux.sh --apt-packages "$base_readme")" != "$(bash tests/run-mise-linux.sh --apt-packages "$tree_readme")" ]]; then
             reason="the README apt prerequisites changed"
         fi
     fi
     if [[ -z "$reason" ]]; then
-        echo "test-mise-linux: skipped, no input changed since ${base:0:12}"
+        echo "test-mise-linux: skipped, no input changed in the staged tree since ${base:0:12}"
         exit 0
     fi
-    echo "test-mise-linux: running because $reason since ${base:0:12}"
-    bash tests/run-mise-linux.sh
+    echo "test-mise-linux: running because $reason in the staged tree since ${base:0:12}"
+    bash tests/run-mise-linux.sh --rev "$tree"
 
 [doc("Deploy the shell files with just link in a Linux container and start zsh, failing on any startup error")]
 test-zsh-linux:
@@ -1774,20 +1782,25 @@ test-zsh-linux:
 # Shell config is usually edited and tried on macOS, so this runs test-zsh-linux
 # whenever the branch changes a zsh startup file, its chezmoi entry, the test,
 # or the Python pin its image installs. Any other branch skips it and says so. Docker must be running when it
-# triggers; a missing daemon fails the gate instead of skipping it.
+# triggers; a missing daemon fails the gate instead of skipping it. Like
+# test-mise-linux-if-changed, it decides from the staged tree the test builds.
 [doc("Run test-zsh-linux when the branch changes a zsh startup file, the test, or the Python pin")]
 test-zsh-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
     watched=(zshenv zprofile zshrc zlogin zsh home/dot_zshenv home/dot_zprofile home/dot_zshrc home/dot_zlogin home/dot_zsh tests/run-zsh-linux.sh tests/setup-acceptance.Dockerfile tests/build-setup-acceptance-image.sh tests/mise_python_pin.py config/mise/config.toml config/mise/mise.lock)
+    if ! tree=$(git write-tree); then
+        echo "test-zsh-linux: cannot write the staged tree; resolve unmerged paths first" >&2
+        exit 1
+    fi
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-zsh-linux: no merge base with origin/main; running the full test"
-        JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh
+        JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh --rev "$tree"
     fi
-    if git diff --quiet "$base" -- "${watched[@]}"; then
-        echo "test-zsh-linux: skipped, no zsh startup file, test file or Python pin changed since ${base:0:12}"
+    if git diff --quiet "$base" "$tree" -- "${watched[@]}"; then
+        echo "test-zsh-linux: skipped, no zsh startup file, test file or Python pin changed in the staged tree since ${base:0:12}"
         exit 0
     fi
-    changed=$(git diff --name-only "$base" -- "${watched[@]}" | paste -sd ' ' -)
-    echo "test-zsh-linux: running because these changed since ${base:0:12}: $changed"
-    JUST={{ quote(just_executable()) }} bash tests/run-zsh-linux.sh
+    changed=$(git diff --name-only "$base" "$tree" -- "${watched[@]}" | paste -sd ' ' -)
+    echo "test-zsh-linux: running because these changed in the staged tree since ${base:0:12}: $changed"
+    JUST={{ quote(just_executable()) }} bash tests/run-zsh-linux.sh --rev "$tree"

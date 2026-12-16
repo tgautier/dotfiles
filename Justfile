@@ -610,28 +610,34 @@ setup: _ensure-profile
 
 # Transitional, until the private companion owns the global mise config (#18):
 # `just link` no longer deploys ~/.config/mise, so link the tracked config
-# where a machine has none yet, as chezmoi used to. A new shell then still
-# resolves the pinned tools. Any existing config.toml, whoever provides it, is
-# left alone; a lock or sidecar link without one is an unknown state, refused.
+# where a machine has none yet, as chezmoi used to, from the same checkout
+# `just link` deploys. A new shell then still resolves the pinned tools. Any
+# existing config.toml, whoever provides it, is left alone. A lock or sidecar
+# link already pointing into that checkout is kept, so an interrupted run
+# completes on the next one; anything else there is refused. config.toml is
+# linked last, so its presence means the set is complete.
 _mise-global-fallback:
     #!/usr/bin/env bash
     set -euo pipefail
     target="$HOME/.config/mise"
-    source={{ quote(dotfiles_dir / "config/mise") }}
+    public_dir={{ quote(public_dir) }}
     if [[ -e "$target/config.toml" || -L "$target/config.toml" ]]; then
         exit 0
     fi
-    for name in mise.lock .mise; do
-        if [[ -e "$target/$name" || -L "$target/$name" ]]; then
-            echo "setup: $target/$name exists without $target/config.toml; move it aside and rerun just setup" >&2
+    source=$(cd "$public_dir/config/mise" && pwd -P)
+    for name in mise.lock .mise config.toml; do
+        link="$target/$name"
+        if [[ -L "$link" && "$(readlink "$link")" == "$source/$name" ]]; then
+            continue
+        fi
+        if [[ -e "$link" || -L "$link" ]]; then
+            echo "setup: $link exists without $target/config.toml and does not link to $source/$name; move it aside and rerun just setup" >&2
             exit 1
         fi
+        mkdir -p "$target"
+        ln -s "$source/$name" "$link"
     done
-    mkdir -p "$target"
-    for name in config.toml mise.lock .mise; do
-        ln -s "$source/$name" "$target/$name"
-    done
-    echo "setup: linked $target to the tracked config/mise"
+    echo "setup: linked $target to $source"
 
 [doc("Wire the tracked Git hooks in this checkout or worktree")]
 git-hooks:

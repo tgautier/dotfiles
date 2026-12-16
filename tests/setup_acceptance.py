@@ -497,21 +497,16 @@ def case_label(profile_name: str | None, companion: bool) -> str:
     return f"{platform_name}{profile_part}/{companion_part}"
 
 
-def verify_mise_global(public: Path, home: Path) -> set[Path]:
-    """Require a global mise config, linked into the checkout unless owned.
+def verify_mise_global(public: Path, home: Path, owned: set[Path]) -> set[Path]:
+    """Require the global mise config: companion-owned, or linked into public.
 
     `just setup` links the tracked config/mise where a machine has no global
-    config yet. A config the companion provides resolves elsewhere and is
-    verified with its own targets.
+    config yet. Only a config.toml among the companion's verified targets may
+    resolve elsewhere; every other case needs all three exact links.
     """
 
     directory = home / ".config/mise"
-    config = directory / "config.toml"
-    try:
-        resolved = config.resolve(strict=True)
-    except OSError as exc:
-        raise AcceptanceError(f"setup left no global mise config: {exc}") from exc
-    if not resolved.is_relative_to(public.resolve(strict=True)):
+    if directory / "config.toml" in owned:
         return set()
     targets = {directory / name for name in ("config.toml", "mise.lock", ".mise")}
     for target in targets:
@@ -569,11 +564,11 @@ def run_case(
                 expose_output=private is None,
             )
             managed_targets = verify_public_targets(public, home)
-            managed_targets.update(verify_mise_global(public, home))
             if private:
                 managed_targets.update(
                     verify_private_targets(private, home, environment)
                 )
+            managed_targets.update(verify_mise_global(public, home, managed_targets))
             if platform.system() == "Darwin":
                 managed_targets.add(home / ".config/dotfiles/profile")
 

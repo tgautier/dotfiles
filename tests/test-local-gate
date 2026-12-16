@@ -27,7 +27,6 @@ fixture_base=$(mktemp -d) || exit 1
 # path spliced into generated shell source is expanded there (#4).
 # shellcheck disable=SC2016 # the dollar sign is meant literally
 fixture_root="$fixture_base/dollar"'$HOME'
-mkdir -- "$fixture_root" || exit 1
 repo="$fixture_root/repo"
 tools="$fixture_root/tools"
 home="$fixture_root/home"

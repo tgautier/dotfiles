@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - mise pins awscli 2.44.0, doctl 2.18.0, flyctl 0.5.34, and glab 1.139.0, and `config/mise/mise.lock` holds their entries for every locked platform (#14).
 
+### Fixed
+
+- `.gitignore` ignores `__pycache__/` at any depth, so Python bytecode a test run leaves behind no longer shows up as untracked, and `just test-setup-helpers` checks it (#11).
+
 ## [2026-12-15]
 
 ### Added

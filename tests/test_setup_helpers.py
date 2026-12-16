@@ -900,5 +900,74 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
 
 
+class RepositoryIgnoreTests(unittest.TestCase):
+    """The repository's own .gitignore keeps Python bytecode out of commits."""
+
+    def setUp(self) -> None:
+        # Judge the tracked .gitignore alone: a throwaway repository holding a
+        # copy of it, with no global, system, or info/exclude patterns that a
+        # developer's machine could add. Hooks export GIT_DIR and
+        # GIT_INDEX_FILE, so every inherited GIT_* setting is dropped first.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.repo = Path(scratch.name)
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        self.environment["GIT_CONFIG_GLOBAL"] = os.devnull
+        self.environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        subprocess.run(
+            ["git", "init", "--quiet", "--template=", str(self.repo)],
+            env=self.environment,
+            check=True,
+        )
+        git_dir = subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=self.repo,
+            env=self.environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertEqual(Path(git_dir).resolve(), (self.repo / ".git").resolve())
+        self.assertFalse((self.repo / ".git" / "info" / "exclude").exists())
+        shutil.copyfile(REPOSITORY / ".gitignore", self.repo / ".gitignore")
+
+    def ignored(self, path: str) -> bool:
+        result = subprocess.run(
+            [
+                "git",
+                "-c",
+                f"core.excludesFile={os.devnull}",
+                "check-ignore",
+                "--no-index",
+                "--quiet",
+                path,
+            ],
+            cwd=self.repo,
+            env=self.environment,
+            check=False,
+        )
+        if result.returncode not in (0, 1):
+            self.fail(f"git check-ignore failed for {path}: exit {result.returncode}")
+        return result.returncode == 0
+
+    def test_bytecode_caches_are_ignored_at_any_depth(self) -> None:
+        for path in (
+            "__pycache__/module.cpython-315.pyc",
+            "tests/__pycache__/test_setup_helpers.cpython-315.pyc",
+            "bin/nested/__pycache__/helper.cpython-315.pyc",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(self.ignored(path))
+
+    def test_python_sources_stay_tracked(self) -> None:
+        for path in ("tests/test_setup_helpers.py", "tests/mise_python_pin.py"):
+            with self.subTest(path=path):
+                self.assertFalse(self.ignored(path))
+
+
 if __name__ == "__main__":
     unittest.main()

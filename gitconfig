@@ -77,3 +77,5 @@
 [url "git@github.com:"]
 	pushInsteadOf = https://github.com/
 	insteadOf = git://github.com/
+[include]
+	path = ~/.gitconfig.local

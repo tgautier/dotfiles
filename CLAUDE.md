@@ -121,6 +121,7 @@ GitHub Actions is disabled. Push through SSH, then publish fresh exact-tip local
 - SSH key signing via 1Password (`op-ssh-sign`)
 - `gh` credential helper for GitHub HTTPS: declared as `!gh auth git-credential`, resolved via `PATH`. Never hardcode an absolute path here: `gh` comes from mise on every platform (`config/mise/config.toml`), never from Homebrew or `/usr/bin`, and this file is deployed to all three platforms. Caveat: being PATH-resolved, git invoked from a minimal-`PATH` context (a GUI client launched from Finder, `launchd`, `cron`) needs mise's shims directory on its `PATH` for the helper to resolve. That directory is `~/.local/share/mise/shims` unless `MISE_DATA_DIR` or `XDG_DATA_HOME` moves it; `zshenv` adds it for shells
 - Rebase-based pulls with fast-forward only
+- `~/.gitconfig.local`, included last, holds settings only some machines need and overrides tracked values. Git skips it when it does not exist, and this repository never deploys it
 - Isolated worktrees go in `.claude/worktrees/<name>` (per the global
   `git-conventions.md` §Branching). That path is gitignored **and** excluded from
   the markdownlint globs, so a nested checkout can neither be swept into a commit

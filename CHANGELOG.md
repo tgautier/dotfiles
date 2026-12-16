@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [2026-12-16]
 
+### Added
+
+- `gitconfig` includes `~/.gitconfig.local` last, so settings only some machines need can live outside this repository and override tracked values. Git skips the include when the file does not exist (#20).
+
 ### Changed
 
 - `just link` no longer deploys `~/.config/mise/config.toml`, `mise.lock` or `.mise`. chezmoi leaves the existing links in place, and `just setup` creates them where a machine has no `~/.config/mise/config.toml`, so every machine keeps resolving its global mise config until the private companion takes the three targets over. `config/mise/` stays in the tree until then. The chezmoi parity check accepts only `file` and `executable` rows, now that no public target is a symlink (#18).

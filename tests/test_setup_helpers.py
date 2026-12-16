@@ -900,5 +900,41 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
 
 
+class RepositoryIgnoreTests(unittest.TestCase):
+    """The repository's own .gitignore keeps Python bytecode out of commits."""
+
+    def ignored(self, path: str) -> bool:
+        # Hooks export GIT_DIR and GIT_INDEX_FILE, so drop every GIT_* setting
+        # and let git find this checkout from its own directory.
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        result = subprocess.run(
+            ["git", "check-ignore", "--no-index", "--quiet", path],
+            cwd=REPOSITORY,
+            env=environment,
+            check=False,
+        )
+        if result.returncode not in (0, 1):
+            self.fail(f"git check-ignore failed for {path}: exit {result.returncode}")
+        return result.returncode == 0
+
+    def test_bytecode_caches_are_ignored_at_any_depth(self) -> None:
+        for path in (
+            "__pycache__/module.cpython-315.pyc",
+            "tests/__pycache__/test_setup_helpers.cpython-315.pyc",
+            "bin/nested/__pycache__/helper.cpython-315.pyc",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(self.ignored(path))
+
+    def test_python_sources_stay_tracked(self) -> None:
+        for path in ("tests/test_setup_helpers.py", "tests/mise_python_pin.py"):
+            with self.subTest(path=path):
+                self.assertFalse(self.ignored(path))
+
+
 if __name__ == "__main__":
     unittest.main()

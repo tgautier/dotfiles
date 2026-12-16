@@ -900,6 +900,131 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
 
 
+class MiseGlobalFallbackTests(unittest.TestCase):
+    """Pin setup's link to the tracked mise config where a machine has none."""
+
+    NAMES = ("config.toml", "mise.lock", ".mise")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        cls.just = just
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.home = root / "home"
+        self.home.mkdir()
+        # A checkout other than this repository, as DOTFILES_DIR selects it,
+        # so the links must follow the configured checkout, not the Justfile.
+        self.source = root / "public" / "config" / "mise"
+        (self.source / ".mise").mkdir(parents=True)
+        (self.source / "config.toml").write_text("[tools]\n", encoding="utf-8")
+        (self.source / "mise.lock").write_text("", encoding="utf-8")
+        self.assertNotEqual(self.source, REPOSITORY / "config" / "mise")
+        self.target = self.home / ".config" / "mise"
+
+    def run_fallback(self) -> subprocess.CompletedProcess[str]:
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        environment["HOME"] = str(self.home)
+        environment["DOTFILES_DIR"] = str(self.source.parent.parent)
+        return subprocess.run(
+            [
+                str(self.just),
+                "--justfile",
+                str(REPOSITORY / "Justfile"),
+                "_mise-global-fallback",
+            ],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def assert_linked(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                link = self.target / name
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.readlink(), self.source / name)
+
+    def test_links_all_three_into_the_configured_checkout(self) -> None:
+        result = self.run_fallback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_linked()
+
+    def test_second_run_changes_nothing(self) -> None:
+        self.assertEqual(self.run_fallback().returncode, 0)
+        result = self.run_fallback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assert_linked()
+
+    def test_existing_config_is_left_alone(self) -> None:
+        self.target.mkdir(parents=True)
+        for label, make in (
+            ("regular file", lambda path: path.write_text("x\n", encoding="utf-8")),
+            ("dangling link", lambda path: path.symlink_to(self.home / "absent")),
+        ):
+            with self.subTest(label):
+                config = self.target / "config.toml"
+                make(config)
+                result = self.run_fallback()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.target / "mise.lock").exists())
+                self.assertFalse((self.target / "mise.lock").is_symlink())
+                config.unlink()
+
+    def test_interrupted_run_completes(self) -> None:
+        self.target.mkdir(parents=True)
+        for name in ("mise.lock", ".mise"):
+            (self.target / name).symlink_to(self.source / name)
+        result = self.run_fallback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_linked()
+
+    def assert_no_new_links(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(unlinked=name):
+                self.assertFalse((self.target / name).is_symlink())
+
+    def test_foreign_entry_without_config_is_refused_before_any_link(self) -> None:
+        # The sidecar case matters most: it is checked after the lock, so a
+        # loop that links as it goes would leave a lock link behind.
+        for name, make in (
+            ("mise.lock", lambda path: path.write_text("", encoding="utf-8")),
+            (".mise", lambda path: path.mkdir()),
+        ):
+            with self.subTest(name):
+                self.target.mkdir(parents=True)
+                make(self.target / name)
+                result = self.run_fallback()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("move it aside", result.stderr)
+                self.assert_no_new_links()
+                shutil.rmtree(self.target)
+
+    def test_incomplete_checkout_is_refused_before_any_link(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name):
+                moved = self.source.parent / f"moved-{name}"
+                (self.source / name).rename(moved)
+                result = self.run_fallback()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("check DOTFILES_DIR", result.stderr)
+                self.assert_no_new_links()
+                moved.rename(self.source / name)
+
+
 class RepositoryIgnoreTests(unittest.TestCase):
     """The repository's own .gitignore keeps Python bytecode out of commits."""
 

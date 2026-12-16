@@ -114,6 +114,37 @@ class DedicatedTargetTests(unittest.TestCase):
         self.assertEqual(targets, {self.home / "installed-file"})
 
 
+class MiseGlobalTests(unittest.TestCase):
+    """Pin when the global mise config needs the public links."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.public = root / "public"
+        self.home = root / "home"
+        self.config = self.home / ".config/mise/config.toml"
+        self.config.parent.mkdir(parents=True)
+        self.elsewhere = root / "private-config.toml"
+
+    def test_a_usable_companion_config_needs_no_public_links(self) -> None:
+        self.elsewhere.write_text("[tools]\n", encoding="utf-8")
+        self.config.symlink_to(self.elsewhere)
+        targets = acceptance.verify_mise_global(self.public, self.home, {self.config})
+        self.assertEqual(targets, set())
+
+    def test_a_dangling_companion_config_fails(self) -> None:
+        self.config.symlink_to(self.elsewhere)
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "unusable"):
+            acceptance.verify_mise_global(self.public, self.home, {self.config})
+
+    def test_an_unowned_config_elsewhere_fails(self) -> None:
+        self.elsewhere.write_text("[tools]\n", encoding="utf-8")
+        self.config.symlink_to(self.elsewhere)
+        with self.assertRaises(acceptance.AcceptanceError):
+            acceptance.verify_mise_global(self.public, self.home, set())
+
+
 class PinnedInterpreterTests(unittest.TestCase):
     """The harness runs only on the Python its tested tree pins."""
 

@@ -579,10 +579,10 @@ setup: _ensure-profile
         mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
     fi
     # mise reads the tracked config directly, from /, so the lockfile and its
-    #    sidecars beside it apply even before `just link` deploys
-    #    ~/.config/mise (a fresh machine, or one set up before the lockfile).
-    #    From a directory under $HOME, mise would also load the deployed
-    #    ~/.config/mise/config.toml as a project config, without its lockfile.
+    #    sidecars beside it apply whatever ~/.config/mise holds, including
+    #    nothing on a fresh machine. From a directory under $HOME, mise would
+    #    also load ~/.config/mise/config.toml as a project config, without its
+    #    lockfile.
     tracked_config="{{dotfiles_dir}}/config/mise/config.toml"
     (cd / && MISE_GLOBAL_CONFIG_FILE="$tracked_config" "$mise_bin" install --locked)
     # Later steps run chezmoi, roborev and the rest from these installs. The
@@ -595,6 +595,7 @@ setup: _ensure-profile
     #    rather than declared as a dependency because dependencies run before
     #    the recipe body, and chezmoi comes from mise in step 2.
     just link
+    just _mise-global-fallback
 
     # 4. Git hooks + review tooling.
     just git-hooks
@@ -606,6 +607,48 @@ setup: _ensure-profile
 
     # 6. Default editor associations (macOS only; no-ops elsewhere).
     just set-default-editor
+
+# Transitional, until the private companion owns the global mise config (#18):
+# `just link` no longer deploys ~/.config/mise, so link the tracked config
+# where a machine has none yet, as chezmoi used to, from the same checkout
+# `just link` deploys. A new shell then still resolves the pinned tools. Any
+# existing config.toml, whoever provides it, is left alone. A lock or sidecar
+# link already pointing into that checkout is kept, so an interrupted run
+# completes on the next one; anything else there, or a checkout missing one of
+# the three sources, is refused before any link is made. config.toml is linked
+# last, so its presence means the set is complete.
+_mise-global-fallback:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target="$HOME/.config/mise"
+    public_dir={{ quote(public_dir) }}
+    if [[ -e "$target/config.toml" || -L "$target/config.toml" ]]; then
+        exit 0
+    fi
+    source=$(cd "$public_dir/config/mise" && pwd -P)
+    # Check every source and destination before the first link, so a refusal
+    # leaves HOME as it was.
+    if [[ ! -f "$source/config.toml" || ! -f "$source/mise.lock" || ! -d "$source/.mise" ]]; then
+        echo "setup: $source lacks config.toml, mise.lock or .mise; check DOTFILES_DIR" >&2
+        exit 1
+    fi
+    missing=()
+    for name in mise.lock .mise config.toml; do
+        link="$target/$name"
+        if [[ -L "$link" && "$(readlink "$link")" == "$source/$name" ]]; then
+            continue
+        fi
+        if [[ -e "$link" || -L "$link" ]]; then
+            echo "setup: $link exists without $target/config.toml and does not link to $source/$name; move it aside and rerun just setup" >&2
+            exit 1
+        fi
+        missing+=("$name")
+    done
+    mkdir -p "$target"
+    for name in ${missing[@]+"${missing[@]}"}; do
+        ln -s "$source/$name" "$target/$name"
+    done
+    echo "setup: linked $target to $source"
 
 [doc("Wire the tracked Git hooks in this checkout or worktree")]
 git-hooks:
@@ -1046,10 +1089,10 @@ lint-mise:
     fi
     echo "lint-mise: installs resolve from the lock and leave it unchanged; project tools stay unlocked"
 
-# Reject secret-shaped content in the mise config. This file is deployed as a
-# SYMLINK into this public checkout (see docs/chezmoi-targets.tsv), so mise
-# writes straight through to a tracked, public file: `mise use`, `mise settings
-# set` and `mise upgrade --bump` all edit it in place. Tool pins are fine, but
+# Reject secret-shaped content in the mise config. `just update-mise` writes
+# this tracked, public file directly, and a machine whose
+# ~/.config/mise/config.toml still links here has `mise use`, `mise settings
+# set` and `mise upgrade --bump` edit it in place too. Tool pins are fine, but
 # an `[env]` table or a credential-shaped key would be committed to a public
 # repo by a tool the operator never asked to review. Blocked outright rather
 # than reviewed by eye, per claude/rules/public-repo-hygiene.md: the operator

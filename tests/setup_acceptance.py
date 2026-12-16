@@ -313,11 +313,7 @@ def verify_public_targets(public: Path, home: Path) -> set[Path]:
     for row in read_manifest(public / "docs/chezmoi-targets.tsv"):
         target = home / row["target"]
         disposition = row["disposition"]
-        if disposition == "shadow" and row["mode"] == "symlink":
-            # A symlink_ source deploys a link into the checkout.
-            assert_symlink_target(target, public / row["source"])
-            targets.add(target)
-        elif disposition == "shadow":
+        if disposition == "shadow":
             mode = 0o755 if row["mode"] == "executable" else 0o644
             assert_regular_target(target, public / "home" / row["chezmoi_source"], mode)
             targets.add(target)
@@ -501,6 +497,32 @@ def case_label(profile_name: str | None, companion: bool) -> str:
     return f"{platform_name}{profile_part}/{companion_part}"
 
 
+def verify_mise_global(public: Path, home: Path, owned: set[Path]) -> set[Path]:
+    """Require the global mise config: companion-owned, or linked into public.
+
+    `just setup` links the tracked config/mise where a machine has no global
+    config yet. Only a config.toml among the companion's verified targets may
+    resolve elsewhere; every other case needs all three exact links.
+    """
+
+    directory = home / ".config/mise"
+    config = directory / "config.toml"
+    if config in owned:
+        # Ownership checks only the target's shape, so require that it also
+        # resolves to a usable config rather than a dangling link.
+        try:
+            usable = config.resolve(strict=True).is_file()
+        except OSError:
+            usable = False
+        if not usable:
+            raise AcceptanceError(f"companion global mise config is unusable: {config}")
+        return set()
+    targets = {directory / name for name in ("config.toml", "mise.lock", ".mise")}
+    for target in targets:
+        assert_symlink_target(target, public / "config/mise" / target.name)
+    return targets
+
+
 def run_case(
     public_source: Path,
     private_source: Path | None,
@@ -555,6 +577,7 @@ def run_case(
                 managed_targets.update(
                     verify_private_targets(private, home, environment)
                 )
+            managed_targets.update(verify_mise_global(public, home, managed_targets))
             if platform.system() == "Darwin":
                 managed_targets.add(home / ".config/dotfiles/profile")
 

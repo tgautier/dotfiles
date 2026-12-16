@@ -69,7 +69,12 @@ def _companion_path() -> Path:
 
 def _resolved_companion() -> Path | None:
     checkout = _companion_path()
-    if not checkout.exists() and not checkout.is_symlink():
+    # Only a missing path is an absent companion. Any other lstat failure, such
+    # as a parent that is a regular file, reaches main's OSError handler and
+    # fails the check, as does a dangling symlink below.
+    try:
+        checkout.lstat()
+    except FileNotFoundError:
         return None
     if not checkout.is_dir():
         raise BridgeError("companion checkout path is not a directory")

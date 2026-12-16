@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The README's scripts section lists only `op-ssh-sign` and `wsl/op` as installed into `~/.bin`, and lists the other `bin/` scripts with the recipe or bootstrap step that runs each, since chezmoi never installs `chezmoi-cutover` into `~/.bin`. `just test-setup-helpers` checks both tables against the tracked scripts (#10).
+
 - `.gitignore` ignores `__pycache__/` at any depth, so Python bytecode a test run leaves behind no longer shows up as untracked, and `just test-setup-helpers` checks it (#11).
 
 ## [2026-12-15]

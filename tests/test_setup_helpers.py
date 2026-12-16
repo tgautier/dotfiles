@@ -1025,6 +1025,58 @@ class MiseGlobalFallbackTests(unittest.TestCase):
                 moved.rename(self.source / name)
 
 
+def readme_script_tables() -> list[list[str]]:
+    """Return the first-column names of each table in the README's scripts section."""
+
+    lines = (REPOSITORY / "README.md").read_text(encoding="utf-8").splitlines()
+    start = lines.index("## Scripts (`bin/`)")
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+    tables: list[list[str]] = []
+    rows: list[str] = []
+    for line in [*lines[start + 1 : end], ""]:
+        if line.startswith("|"):
+            rows.append(line)
+            continue
+        if rows:
+            # Skip the header and separator rows.
+            tables.append([row.split("|")[1].strip().strip("`") for row in rows[2:]])
+            rows = []
+    return tables
+
+
+class ReadmeScriptTablesTests(unittest.TestCase):
+    """Pin the README script tables to the scripts chezmoi deploys and the rest of bin/."""
+
+    @staticmethod
+    def tracked(*paths: str) -> list[str]:
+        completed = subprocess.run(
+            ["git", "-C", str(REPOSITORY), "ls-files", "-z", "--", *paths],
+            capture_output=True,
+            check=True,
+        )
+        return [name for name in completed.stdout.decode().split("\0") if name]
+
+    def test_tables_list_deployed_and_repository_scripts(self) -> None:
+        deployed = sorted(
+            "/".join(
+                part.removeprefix("executable_")
+                for part in Path(name).relative_to("home/private_dot_bin").parts
+            )
+            for name in self.tracked("home/private_dot_bin")
+        )
+        scripts = sorted(
+            str(Path(name).relative_to("bin")) for name in self.tracked("bin")
+        )
+        # Guard against an empty listing passing by agreement with an empty table.
+        self.assertIn("op-ssh-sign", deployed)
+        self.assertIn("chezmoi-cutover", scripts)
+        self.assertTrue(set(deployed) <= set(scripts), deployed)
+        tables = readme_script_tables()
+        self.assertEqual(len(tables), 2, tables)
+        self.assertEqual(sorted(tables[0]), deployed)
+        self.assertEqual(sorted(tables[1]), sorted(set(scripts) - set(deployed)))
+
+
 class GitconfigLocalIncludeTests(unittest.TestCase):
     """Pin the optional per-machine git config the tracked one includes."""
 

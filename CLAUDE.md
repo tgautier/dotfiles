@@ -78,9 +78,7 @@ This repo targets **three platforms**: macOS, Linux, and WSL2. Every change must
 background for the *next* login. `README.md` → Shell load order has the
 per-file detail; don't duplicate that list here.
 
-Custom functions live in `zsh/functions/`, which `zsh/zcompletion` prepends to
-`fpath` and autoloads. Scripts in `bin/` are deployed by chezmoi into `~/.bin`, which
-`zshenv` puts on `PATH`.
+Custom functions live in `zsh/functions/`, which `zsh/zcompletion` prepends to `fpath` and autoloads. Chezmoi deploys only the `bin/` scripts linked from `home/private_dot_bin` into `~/.bin`, which `zshenv` puts on `PATH`; the other `bin/` scripts run from the checkout, through recipes or, for `bin/bootstrap-ubuntu`, by path before `just` exists. `README.md` → Scripts lists both groups, and `just test-setup-helpers` checks that list against the tracked files.
 
 ### External tool mutations
 

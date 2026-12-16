@@ -506,7 +506,16 @@ def verify_mise_global(public: Path, home: Path, owned: set[Path]) -> set[Path]:
     """
 
     directory = home / ".config/mise"
-    if directory / "config.toml" in owned:
+    config = directory / "config.toml"
+    if config in owned:
+        # Ownership checks only the target's shape, so require that it also
+        # resolves to a usable config rather than a dangling link.
+        try:
+            usable = config.resolve(strict=True).is_file()
+        except OSError:
+            usable = False
+        if not usable:
+            raise AcceptanceError(f"companion global mise config is unusable: {config}")
         return set()
     targets = {directory / name for name in ("config.toml", "mise.lock", ".mise")}
     for target in targets:

@@ -1025,6 +1025,54 @@ class MiseGlobalFallbackTests(unittest.TestCase):
                 moved.rename(self.source / name)
 
 
+class GitconfigLocalIncludeTests(unittest.TestCase):
+    """Pin the optional per-machine git config the tracked one includes."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.local = self.home / ".gitconfig.local"
+
+    def git_config(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        environment.update(
+            HOME=str(self.home),
+            GIT_CONFIG_GLOBAL=str(REPOSITORY / "gitconfig"),
+            GIT_CONFIG_NOSYSTEM="1",
+        )
+        return subprocess.run(
+            ["git", "config", "--global", "--includes", *arguments],
+            cwd=self.home,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_a_missing_local_file_changes_nothing(self) -> None:
+        self.assertFalse(self.local.exists())
+        result = self.git_config("--get", "pull.rebase")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "true\n")
+
+    def test_the_local_file_overrides_tracked_values(self) -> None:
+        self.local.write_text("[pull]\n\trebase = false\n", encoding="utf-8")
+        result = self.git_config("--get", "pull.rebase")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "false\n")
+
+    def test_the_local_file_adds_aliases(self) -> None:
+        self.local.write_text("[alias]\n\tlocal-probe = status\n", encoding="utf-8")
+        result = self.git_config("--get", "alias.local-probe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "status\n")
+
+
 class RepositoryIgnoreTests(unittest.TestCase):
     """The repository's own .gitignore keeps Python bytecode out of commits."""
 

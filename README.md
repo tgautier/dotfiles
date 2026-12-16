@@ -291,7 +291,7 @@ config/
   ghostty/config        # Ghostty terminal config
 tmux.conf               # tmux config (C-a prefix, vi mode, platform clipboard)
 chezmoi.toml            # chezmoi umask configuration
-gitconfig               # SSH signing via 1Password, rebase-based pulls
+gitconfig               # SSH signing via 1Password, rebase-based pulls, optional ~/.gitconfig.local
 gitignore               # Global gitignore (OS, editor, build noise)
 agignore                # ack/ag ignore patterns
 editorconfig            # Cross-editor whitespace defaults

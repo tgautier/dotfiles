@@ -316,15 +316,23 @@ which are self-describing.
 
 ## Scripts (`bin/`)
 
-Chezmoi installs each managed script into `~/.bin`, which `zshenv` adds to `PATH` alongside `~/.bin.local` for machine-local scripts that stay out of this repository.
+Chezmoi installs these scripts into `~/.bin`, which `zshenv` adds to `PATH` alongside `~/.bin.local` for machine-local scripts that stay out of this repository.
 
-| Script             | Description                                                                |
-| ------------------ | -------------------------------------------------------------------------- |
-| `chezmoi-cutover`  | Inspect and deploy the public and optional private dotfile sources         |
-| `op-ssh-sign`      | Cross-platform 1Password SSH signing (WSL delegates to `op-ssh-sign-wsl`)  |
-| `wsl/op`           | WSL-only `op` that runs the WinGet-installed Windows 1Password CLI         |
+| Script        | Description                                                               |
+| ------------- | ------------------------------------------------------------------------- |
+| `op-ssh-sign` | Cross-platform 1Password SSH signing (WSL delegates to `op-ssh-sign-wsl`) |
+| `wsl/op`      | WSL-only `op` that runs the WinGet-installed Windows 1Password CLI        |
 
-Additional scripts (`kseal`, `kshow`, `obsidian`) live in the private companion repository.
+The other scripts in `bin/` are not on `PATH`. Recipes, or the bootstrap steps, run them from the checkout.
+
+| Script               | Run by                                                                                | Description                                                        |
+| -------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `bootstrap-ubuntu`   | its path, before `just` exists ([Native Ubuntu](#native-ubuntu))                      | Bring a bare Ubuntu machine to the point where `just setup` runs   |
+| `brew-lagging-casks` | `just lagging-casks`, `just update-lagging-casks`                                     | List auto-updating apps behind the Homebrew tap                    |
+| `chezmoi-cutover`    | `just link`, `just chezmoi-status`, `just chezmoi-diff`, `just chezmoi-apply-dry-run` | Inspect and deploy the public and optional private dotfile sources |
+| `repo-backup`        | `just repo-backup`                                                                    | Back up this repository's Git data and GitHub tracker              |
+
+Scripts that only some machines need come from the private companion repository.
 
 ## Shell functions (`zsh/functions/`)
 

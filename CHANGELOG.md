@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- `just ci` decides whether to run the Linux container tests from the staged tree, the tree the pre-commit hook is about to commit, and tests that same tree. It compared the merge base with the working copy before, so a staged change to a watched file whose working copy had been put back skipped the test, and an unstaged change ran it. A gate now also fails instead of running when the working copy of the test's own scripts or Dockerfile differs from the staged tree, and a README apt-list parse failure fails the gate instead of reading as no change (#9).
+- `just ci` decides whether to run the Linux container tests from the staged tree, the tree the pre-commit hook is about to commit, and tests that same tree. It compared the merge base with the working copy before, so a staged change to a watched file whose working copy had been put back skipped the test, and an unstaged change ran it. The test now runs from a copy of the staged tree, its own scripts and Dockerfile included, and a README apt-list parse failure fails the gate instead of reading as no change (#9).
 
 - `bin/chezmoi-cutover` run directly treats an empty `DOTFILES_DIR` or `DOTFILES_PRIVATE_DIR` as unset, like the `Justfile`, instead of as the current folder. The chezmoi canary skips the private companion only when its path does not exist; a path below a regular file now fails the canary instead of passing as absent (#3).
 

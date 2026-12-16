@@ -1747,18 +1747,21 @@ test-mise-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
     watched=(config/mise/config.toml config/mise/mise.lock config/mise/.mise zshenv tests/mise-linux.Dockerfile tests/run-mise-linux.sh)
-    # The test runs these from the working copy, not from the tree it archives.
-    harness=(tests/run-mise-linux.sh tests/mise-linux.Dockerfile)
     if ! tree=$(git write-tree); then
         echo "test-mise-linux: cannot write the staged tree; resolve unmerged paths first" >&2
         exit 1
     fi
+    git_dir=$(git rev-parse --absolute-git-dir)
+    work=$(mktemp -d)
+    trap 'rm -rf -- "${work:-}"' EXIT
+    # Run the test from a copy of the staged tree, so its own scripts and
+    # Dockerfile are the ones being committed, never the working copy. Its git
+    # calls only read objects, through the repository's GIT_DIR.
     run_staged() {
-        if ! git diff --quiet "$tree" -- "${harness[@]}"; then
-            echo "test-mise-linux: the working copy of $(git diff --name-only "$tree" -- "${harness[@]}" | paste -sd ' ' -) differs from the staged tree, and the test runs it from the working copy; stage or restore it and rerun" >&2
-            exit 1
-        fi
-        exec bash tests/run-mise-linux.sh --rev "$tree"
+        mkdir "$work/tree"
+        git archive "$tree" | tar -x -C "$work/tree"
+        GIT_DIR="$git_dir" bash "$work/tree/tests/run-mise-linux.sh" --rev "$tree"
+        exit 0
     }
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-mise-linux: no merge base with origin/main; running the full test"
@@ -1768,8 +1771,6 @@ test-mise-linux-if-changed:
     if ! git diff --quiet "$base" "$tree" -- "${watched[@]}"; then
         reason="a watched file changed"
     else
-        work=$(mktemp -d)
-        trap 'rm -rf -- "${work:-}"' EXIT
         git show "$base:README.md" >"$work/base-README.md"
         git show "$tree:README.md" >"$work/README.md"
         # The staged parser, so an unstaged edit cannot change the decision.
@@ -1801,18 +1802,22 @@ test-zsh-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
     watched=(zshenv zprofile zshrc zlogin zsh home/dot_zshenv home/dot_zprofile home/dot_zshrc home/dot_zlogin home/dot_zsh tests/run-zsh-linux.sh tests/setup-acceptance.Dockerfile tests/build-setup-acceptance-image.sh tests/mise_python_pin.py config/mise/config.toml config/mise/mise.lock)
-    # The test runs these from the working copy, not from the tree it archives.
-    harness=(tests/run-zsh-linux.sh tests/build-setup-acceptance-image.sh tests/mise_python_pin.py tests/setup-acceptance.Dockerfile)
     if ! tree=$(git write-tree); then
         echo "test-zsh-linux: cannot write the staged tree; resolve unmerged paths first" >&2
         exit 1
     fi
+    git_dir=$(git rev-parse --absolute-git-dir)
+    work=$(mktemp -d)
+    trap 'rm -rf -- "${work:-}"' EXIT
+    # Run the test from a copy of the staged tree, so its scripts, Dockerfile,
+    # and the Justfile and pins its image build reads are the ones being
+    # committed, never the working copy. Its git calls only read objects,
+    # through the repository's GIT_DIR.
     run_staged() {
-        if ! git diff --quiet "$tree" -- "${harness[@]}"; then
-            echo "test-zsh-linux: the working copy of $(git diff --name-only "$tree" -- "${harness[@]}" | paste -sd ' ' -) differs from the staged tree, and the test runs it from the working copy; stage or restore it and rerun" >&2
-            exit 1
-        fi
-        JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh --rev "$tree"
+        mkdir "$work/tree"
+        git archive "$tree" | tar -x -C "$work/tree"
+        GIT_DIR="$git_dir" JUST={{ quote(just_executable()) }} bash "$work/tree/tests/run-zsh-linux.sh" --rev "$tree"
+        exit 0
     }
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-zsh-linux: no merge base with origin/main; running the full test"

@@ -32,7 +32,7 @@ check_duplicates() {
 main() {
     local script_dir repo_root manifest private_bridge private_session tmp header line_no
     local source_col target disposition chezmoi_source mode extra
-    local source_state expected_source_state diff_output link_destination python
+    local source_state expected_source_state diff_output python
     script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
     repo_root=${1:-$(cd "$script_dir/.." && pwd -P)}
     manifest=${2:-"$repo_root/docs/chezmoi-targets.tsv"}
@@ -81,21 +81,11 @@ main() {
                 *'/../'*|*'/./'*|*'//'*) fail "unsafe target at line $line_no: $target" ;;
             esac
             case "$mode" in
-                file|executable|symlink) ;;
+                file|executable) ;;
                 *) fail "invalid mode at line $line_no: $mode" ;;
             esac
-            if [[ "$mode" == symlink && -d "$repo_root/$source_col" && ! -L "$repo_root/$source_col" ]]; then
-                # A symlink row may point at a tracked directory, such as the
-                # mise lockfile's dependency sidecars, which mise reads beside
-                # the deployed lockfile. Directories are always searchable, so
-                # the executable checks below apply to files only.
-                :
-            else
-                [[ -f "$repo_root/$source_col" ]] || fail "missing source at line $line_no: $source_col"
-            fi
-            if [[ -d "$repo_root/$source_col" ]]; then
-                :
-            elif [[ "$mode" == executable ]]; then
+            [[ -f "$repo_root/$source_col" ]] || fail "missing source at line $line_no: $source_col"
+            if [[ "$mode" == executable ]]; then
                 [[ -x "$repo_root/$source_col" ]] || fail "source is not executable at line $line_no: $source_col"
             else
                 [[ -x "$repo_root/$source_col" ]] && fail "source is unexpectedly executable at line $line_no: $source_col"
@@ -108,22 +98,15 @@ main() {
                         -|/*|../*|*/../*) fail "invalid chezmoi source at line $line_no: $chezmoi_source" ;;
                     esac
                     [[ -f "$repo_root/home/$chezmoi_source" ]] || fail "missing chezmoi source at line $line_no: $chezmoi_source"
-                    if [[ "$mode" == symlink ]]; then
-                        # The template that renders a symlink target is a real
-                        # file; a link here would pull template content from
-                        # outside the tracked source state.
-                        [[ -L "$repo_root/home/$chezmoi_source" ]] && fail "template chezmoi source must not be a symlink at line $line_no: $chezmoi_source"
-                    else
-                        # File and executable shadow sources are relative
-                        # symlinks into the canonical top-level files; a regular
-                        # file here reintroduces the duplicated copy the symlink
-                        # model removed, and a link elsewhere ships the wrong
-                        # content while every byte comparison still passes.
-                        [[ -L "$repo_root/home/$chezmoi_source" ]] || fail "shadow chezmoi source is not a symlink at line $line_no: $chezmoi_source"
-                        "$python" -c 'import os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) else 1)' \
-                            "$repo_root/home/$chezmoi_source" "$repo_root/$source_col" \
-                            || fail "shadow chezmoi source resolves outside its manifest source at line $line_no: $chezmoi_source"
-                    fi
+                    # Shadow sources are relative symlinks into the canonical
+                    # top-level files; a regular file here reintroduces the
+                    # duplicated copy the symlink model removed, and a link
+                    # elsewhere ships the wrong content while every byte
+                    # comparison still passes.
+                    [[ -L "$repo_root/home/$chezmoi_source" ]] || fail "shadow chezmoi source is not a symlink at line $line_no: $chezmoi_source"
+                    "$python" -c 'import os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) else 1)' \
+                        "$repo_root/home/$chezmoi_source" "$repo_root/$source_col" \
+                        || fail "shadow chezmoi source resolves outside its manifest source at line $line_no: $chezmoi_source"
                     printf '%s\t%s\n' "$target" "$chezmoi_source" >> "$tmp/expected-map"
                     ;;
                 repository-only)
@@ -171,21 +154,11 @@ main() {
     run_chezmoi apply
     while IFS=$'\t' read -r source_col target disposition chezmoi_source mode extra; do
         [[ "$source_col" == source || "$disposition" == repository-only ]] && continue
-        if [[ "$mode" == symlink ]]; then
-            # A symlink row is verified by where it points, never by content: `cmp`
-            # follows the link to the very file in the source column, so a byte
-            # comparison passes even when the destination is wrong.
-            [[ -L "$tmp/destination/$target" ]] || fail "rendered target is not a symlink: $target"
-            link_destination=$(readlink "$tmp/destination/$target")
-            [[ "$link_destination" == "$repo_root/$source_col" ]] \
-                || fail "symlink destination differs for $target: expected $repo_root/$source_col, got $link_destination"
-            continue
-        fi
         cmp -s "$repo_root/$source_col" "$tmp/destination/$target" || fail "rendered bytes differ for $target"
         if [[ "$mode" == executable ]]; then
             [[ -x "$tmp/destination/$target" ]] || fail "rendered target is not executable: $target"
         else
-            [[ "$mode" == file ]] && [[ -x "$tmp/destination/$target" ]] && fail "rendered target is unexpectedly executable: $target"
+            [[ -x "$tmp/destination/$target" ]] && fail "rendered target is unexpectedly executable: $target"
         fi
     done < "$manifest"
 

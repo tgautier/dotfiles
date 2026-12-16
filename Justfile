@@ -579,10 +579,10 @@ setup: _ensure-profile
         mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
     fi
     # mise reads the tracked config directly, from /, so the lockfile and its
-    #    sidecars beside it apply even before `just link` deploys
-    #    ~/.config/mise (a fresh machine, or one set up before the lockfile).
-    #    From a directory under $HOME, mise would also load the deployed
-    #    ~/.config/mise/config.toml as a project config, without its lockfile.
+    #    sidecars beside it apply whatever ~/.config/mise holds, including
+    #    nothing on a fresh machine. From a directory under $HOME, mise would
+    #    also load ~/.config/mise/config.toml as a project config, without its
+    #    lockfile.
     tracked_config="{{dotfiles_dir}}/config/mise/config.toml"
     (cd / && MISE_GLOBAL_CONFIG_FILE="$tracked_config" "$mise_bin" install --locked)
     # Later steps run chezmoi, roborev and the rest from these installs. The

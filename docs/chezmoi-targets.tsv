@@ -6,9 +6,6 @@ bin/op-ssh-sign	.bin/op-ssh-sign	shadow	private_dot_bin/executable_op-ssh-sign	e
 bin/wsl/op	.bin/wsl/op	shadow	private_dot_bin/wsl/executable_op	executable
 config/ghostty/config	.config/ghostty/config	shadow	dot_config/ghostty/config	file
 config/homebrew/curlrc	.config/homebrew/curlrc	shadow	dot_config/homebrew/curlrc	file
-config/mise/.mise	.config/mise/.mise	shadow	dot_config/mise/symlink_dot_mise.tmpl	symlink
-config/mise/config.toml	.config/mise/config.toml	shadow	dot_config/mise/symlink_config.toml.tmpl	symlink
-config/mise/mise.lock	.config/mise/mise.lock	shadow	dot_config/mise/symlink_mise.lock.tmpl	symlink
 editorconfig	.editorconfig	shadow	dot_editorconfig	file
 gitconfig	.gitconfig	shadow	dot_gitconfig	file
 gitignore	.gitignore	shadow	dot_gitignore	file

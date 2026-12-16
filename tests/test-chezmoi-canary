@@ -56,8 +56,7 @@ make_fixture() {
     while IFS=$'\t' read -r source_col _; do
         [[ "$source_col" == source ]] && continue
         mkdir -p "$destination/$(dirname "$source_col")"
-        # -R copies a directory source, such as the mise lock sidecars.
-        cp -pR "$repo_root/$source_col" "$destination/$source_col"
+        cp -p "$repo_root/$source_col" "$destination/$source_col"
     done < "$manifest"
 }
 
@@ -227,21 +226,11 @@ PY
     rm "$tmp/missing/home/dot_zsh/zaliases"
     expect_failure missing 'missing chezmoi source' "$checker" "$tmp/missing" "$tmp/missing/docs/chezmoi-targets.tsv"
 
-    # A symlink row may name a directory, but the directory must exist.
-    make_fixture "$tmp/missing-dir"
-    rm -rf "$tmp/missing-dir/config/mise/.mise"
-    expect_failure 'missing symlink directory' 'missing source' "$checker" "$tmp/missing-dir" "$tmp/missing-dir/docs/chezmoi-targets.tsv"
-
-    # A symlink row is verified by its DESTINATION, never by content. `cmp`
-    # follows the link to the very file named in the source column, so a byte
-    # comparison passes even when the link points somewhere else entirely.
-    # Repoint the template at a sibling and require the checker to notice.
-    make_fixture "$tmp/wrong-symlink"
-    printf '%s\n' '{{ .chezmoi.workingTree }}/config/mise/decoy.toml' \
-        > "$tmp/wrong-symlink/home/dot_config/mise/symlink_config.toml.tmpl"
-    cp -p "$repo_root/config/mise/config.toml" "$tmp/wrong-symlink/config/mise/decoy.toml"
-    expect_failure 'wrong symlink destination' 'symlink destination differs' \
-        "$checker" "$tmp/wrong-symlink" "$tmp/wrong-symlink/docs/chezmoi-targets.tsv"
+    # No public target renders as a symlink, so the checker accepts only file
+    # and executable rows. A symlink row would be compared by bytes, which
+    # `cmp` reads through the link, so it must fail at validation instead.
+    awk 'BEGIN { FS=OFS="\t" } $2 == ".zshrc" { $5="symlink" } { print }' "$manifest" > "$tmp/symlink-mode.tsv"
+    expect_failure 'symlink mode' 'invalid mode' "$checker" "$repo_root" "$tmp/symlink-mode.tsv"
 
     make_fixture "$tmp/extra"
     printf 'unexpected fixture\n' > "$tmp/extra/home/dot_unexpected"
@@ -264,15 +253,7 @@ PY
     expect_failure 'mispointed shadow symlink' 'resolves outside its manifest source' \
         "$checker" "$tmp/mispointed-shadow" "$tmp/mispointed-shadow/docs/chezmoi-targets.tsv"
 
-    # The template row is the inverse contract: it must stay a real file, so a
-    # symlink smuggling template content from outside the source state fails.
-    make_fixture "$tmp/linked-template"
-    ln -sfn ../../../config/mise/config.toml \
-        "$tmp/linked-template/home/dot_config/mise/symlink_config.toml.tmpl"
-    expect_failure 'linked template source' 'template chezmoi source must not be a symlink' \
-        "$checker" "$tmp/linked-template" "$tmp/linked-template/docs/chezmoi-targets.tsv"
-
-    printf 'chezmoi canary fixtures OK (companion available/conflicting-package/absent/non-directory/stale/ownership-rejected/source-rejected, misnamed, shadow/deferred omission, retired disposition, duplicate, missing, missing symlink directory, extra, wrong symlink destination, reintroduced shadow copy, mispointed shadow symlink, linked template source)\n'
+    printf 'chezmoi canary fixtures OK (companion available/conflicting-package/absent/non-directory/stale/ownership-rejected/source-rejected, misnamed, shadow/deferred omission, retired disposition, duplicate, missing, symlink mode, extra, reintroduced shadow copy, mispointed shadow symlink)\n'
 }
 
 main "$@"

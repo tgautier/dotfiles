@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `just link` no longer deploys `~/.config/mise/config.toml`, `mise.lock` or `.mise`. chezmoi leaves the existing links in place, so a machine keeps resolving its global mise config until the private companion takes the three targets over, and `config/mise/` stays in the tree until then. The chezmoi parity check accepts only `file` and `executable` rows, now that no public target is a symlink (#18).
+
 - mise pins awscli 2.44.0, doctl 2.18.0, flyctl 0.5.34, and glab 1.139.0, and `config/mise/mise.lock` holds their entries for every locked platform (#14).
 
 ### Fixed

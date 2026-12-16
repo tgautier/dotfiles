@@ -438,6 +438,28 @@ class PrivateChezmoiBridgeTests(unittest.TestCase):
         ):
             bridge.run("ownership", self.session_state, self.manifest)
 
+    def test_checkout_under_a_regular_file_fails_instead_of_skipping(self) -> None:
+        parent = self.root / "not-a-directory"
+        parent.write_text(PRIVATE_SENTINEL, encoding="utf-8")
+        self.checkout = parent / "companion"
+        error = io.StringIO()
+        with self._environment(), redirect_stderr(error):
+            result = bridge.main(self._main_arguments("ownership"))
+
+        self.assertEqual(result, 1)
+        self.assertIn("details withheld", error.getvalue())
+        self.assertNotIn(str(self.checkout), error.getvalue())
+        self.assertFalse(self.session_state.exists())
+
+    def test_dangling_checkout_symlink_fails_instead_of_skipping(self) -> None:
+        self.checkout.symlink_to(self.root / "missing")
+        with (
+            self._environment(),
+            self.assertRaisesRegex(bridge.BridgeError, "not a directory"),
+        ):
+            bridge.run("ownership", self.session_state, self.manifest)
+        self.assertFalse(self.session_state.exists())
+
     def test_symlinked_checker_module_is_rejected(self) -> None:
         self._module("check_target_ownership", "")
         module = self.checkout / "shared/chezmoi/check_target_ownership.py"

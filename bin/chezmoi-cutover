@@ -902,16 +902,15 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument(
         "--public-dir",
         type=path_argument,
-        default=Path(os.environ.get("DOTFILES_DIR", repository)),
+        # An empty value means the default, as in the Justfile.
+        default=Path(os.environ.get("DOTFILES_DIR") or repository),
     )
     parser.add_argument(
         "--private-dir",
         type=path_argument,
         default=Path(
-            os.environ.get(
-                "DOTFILES_PRIVATE_DIR",
-                home_default / "Workspace/tgautier/dotfiles-private",
-            )
+            os.environ.get("DOTFILES_PRIVATE_DIR")
+            or home_default / "Workspace/tgautier/dotfiles-private"
         ),
     )
     parser.add_argument("--cache-dir", type=path_argument)

@@ -977,6 +977,48 @@ class ChezmoiCutoverTests(unittest.TestCase):
         self.assertEqual(self._records(), [])
 
 
+class CheckoutDefaultTests(unittest.TestCase):
+    """Pin that an empty checkout variable means its default, as in the Justfile."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.repository = SCRIPT_PATH.parent.parent
+        self.private_default = self.home / "Workspace/tgautier/dotfiles-private"
+
+    def parse(self, environment: dict[str, str]) -> tuple[Path, Path]:
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), **environment}):
+            arguments = CUTOVER.parse_args(["status"])
+        return arguments.public_dir, arguments.private_dir
+
+    def test_empty_values_use_the_defaults(self) -> None:
+        public, private = self.parse({"DOTFILES_DIR": "", "DOTFILES_PRIVATE_DIR": ""})
+        self.assertEqual(public, self.repository)
+        self.assertEqual(private, self.private_default)
+
+    def test_unset_values_use_the_defaults(self) -> None:
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DOTFILES_DIR", None)
+            os.environ.pop("DOTFILES_PRIVATE_DIR", None)
+            public, private = self.parse({})
+        self.assertEqual(public, self.repository)
+        self.assertEqual(private, self.private_default)
+
+    def test_set_values_and_flags_take_precedence(self) -> None:
+        public, private = self.parse(
+            {"DOTFILES_DIR": "/srv/public", "DOTFILES_PRIVATE_DIR": "/srv/private"}
+        )
+        self.assertEqual(public, Path("/srv/public"))
+        self.assertEqual(private, Path("/srv/private"))
+        with mock.patch.dict(os.environ, {"DOTFILES_DIR": "", "HOME": str(self.home)}):
+            arguments = CUTOVER.parse_args(
+                ["status", "--public-dir", "/opt/a", "--private-dir", "/opt/b"]
+            )
+        self.assertEqual(arguments.public_dir, Path("/opt/a"))
+        self.assertEqual(arguments.private_dir, Path("/opt/b"))
+
+
 class StripExternalMutationsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()

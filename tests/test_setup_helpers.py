@@ -1044,6 +1044,226 @@ def readme_script_tables() -> list[list[str]]:
     return tables
 
 
+class ContainerGateTreeTests(unittest.TestCase):
+    """Pin that the container-test gates decide from the staged tree, the tree
+    the pre-commit hook is about to commit, and hand that tree to the test."""
+
+    STUB = textwrap.dedent(
+        """\
+        #!/usr/bin/env bash
+        set -euo pipefail
+        case "$#:${1:-}" in
+            2:--apt-packages)
+                if grep '^broken' "$2" >/dev/null; then exit 3; fi
+                grep '^apt ' "$2" || true
+                ;;
+            2:--rev)
+                here=$(dirname "$0")
+                git -C "$here/.." rev-parse --verify --quiet "$2^{tree}" >/dev/null
+                marker=$(cat "$here/marker")
+                printf '%s %s %s\\n' "$(basename "$0")" "$2" "$marker" >>"$GATE_LOG"
+                ;;
+            *) printf '%s unexpected %s\\n' "$(basename "$0")" "$*" >>"$GATE_LOG" ;;
+        esac
+        """
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        cls.just = just
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.repo = root / "repo"
+        (self.repo / "tests").mkdir(parents=True)
+        self.log = root / "gate.log"
+        self.tmp = root / "tmp"
+        self.tmp.mkdir()
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        self.environment.update(
+            HOME=str(root),
+            TMPDIR=str(self.tmp),
+            GATE_LOG=str(self.log),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+        )
+        (self.repo / "zshenv").write_text("base\n", encoding="utf-8")
+        (self.repo / "README.md").write_text("apt curl\n", encoding="utf-8")
+        for name in ("run-mise-linux.sh", "run-zsh-linux.sh"):
+            (self.repo / "tests" / name).write_text(self.STUB, encoding="utf-8")
+        (self.repo / "tests" / "marker").write_text("base\n", encoding="utf-8")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        toplevel = self.git("rev-parse", "--show-toplevel")
+        self.assertEqual(Path(toplevel), self.repo)
+
+    def git(self, *arguments: str) -> str:
+        completed = subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *arguments,
+            ],
+            cwd=self.repo,
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return completed.stdout.strip()
+
+    def stage_only(self, name: str, staged: str) -> None:
+        """Stage new content for a file, then put its working copy back."""
+
+        path = self.repo / name
+        original = path.read_text(encoding="utf-8")
+        path.write_text(staged, encoding="utf-8")
+        self.git("add", name)
+        path.write_text(original, encoding="utf-8")
+
+    def run_gate(self, recipe: str) -> subprocess.CompletedProcess[str]:
+        completed = subprocess.run(
+            [
+                str(self.just),
+                "--justfile",
+                str(REPOSITORY / "Justfile"),
+                "--working-directory",
+                str(self.repo),
+                recipe,
+            ],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(list(self.tmp.iterdir()), [], "the gate left temporary files")
+        return completed
+
+    def runs(self) -> list[str]:
+        if not self.log.exists():
+            return []
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+    def test_unchanged_tree_skips_both_tests(self) -> None:
+        for recipe in ("test-mise-linux-if-changed", "test-zsh-linux-if-changed"):
+            with self.subTest(recipe=recipe):
+                completed = self.run_gate(recipe)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn("skipped", completed.stdout)
+        self.assertEqual(self.runs(), [])
+
+    def test_staged_only_change_runs_both_tests_on_the_staged_tree(self) -> None:
+        self.stage_only("zshenv", "staged\n")
+        tree = self.git("write-tree")
+        self.assertNotEqual(tree, self.git("rev-parse", "HEAD^{tree}"))
+        for recipe in ("test-mise-linux-if-changed", "test-zsh-linux-if-changed"):
+            with self.subTest(recipe=recipe):
+                completed = self.run_gate(recipe)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn("running because", completed.stdout)
+        self.assertEqual(
+            self.runs(),
+            [f"run-mise-linux.sh {tree} base", f"run-zsh-linux.sh {tree} base"],
+        )
+
+    def test_unstaged_only_change_skips_both_tests(self) -> None:
+        (self.repo / "zshenv").write_text("unstaged\n", encoding="utf-8")
+        for recipe in ("test-mise-linux-if-changed", "test-zsh-linux-if-changed"):
+            with self.subTest(recipe=recipe):
+                completed = self.run_gate(recipe)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn("skipped", completed.stdout)
+        self.assertEqual(self.runs(), [])
+
+    def test_staged_only_apt_change_runs_the_mise_test(self) -> None:
+        self.stage_only("README.md", "apt curl wget\n")
+        tree = self.git("write-tree")
+        completed = self.run_gate("test-mise-linux-if-changed")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("README apt prerequisites changed", completed.stdout)
+        self.assertEqual(self.runs(), [f"run-mise-linux.sh {tree} base"])
+
+    def test_without_a_merge_base_both_tests_run_on_the_staged_tree(self) -> None:
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.stage_only("zshenv", "staged\n")
+        tree = self.git("write-tree")
+        for recipe in ("test-mise-linux-if-changed", "test-zsh-linux-if-changed"):
+            with self.subTest(recipe=recipe):
+                completed = self.run_gate(recipe)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn("no merge base", completed.stdout)
+        self.assertEqual(
+            self.runs(),
+            [f"run-mise-linux.sh {tree} base", f"run-zsh-linux.sh {tree} base"],
+        )
+
+    def test_staged_harness_reaches_the_test_not_the_working_copy(self) -> None:
+        self.stage_only("zshenv", "staged\n")
+        self.stage_only("tests/marker", "staged\n")
+        tree = self.git("write-tree")
+        for recipe in ("test-mise-linux-if-changed", "test-zsh-linux-if-changed"):
+            with self.subTest(recipe=recipe):
+                completed = self.run_gate(recipe)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.runs(),
+            [f"run-mise-linux.sh {tree} staged", f"run-zsh-linux.sh {tree} staged"],
+        )
+
+    def test_staged_harness_deletion_is_not_replaced_by_the_working_copy(self) -> None:
+        self.stage_only("zshenv", "staged\n")
+        self.git("rm", "-q", "--cached", "tests/marker")
+        self.assertTrue((self.repo / "tests" / "marker").is_file())
+        for recipe in ("test-mise-linux-if-changed", "test-zsh-linux-if-changed"):
+            with self.subTest(recipe=recipe):
+                completed = self.run_gate(recipe)
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        self.assertEqual(self.runs(), [])
+
+    def test_apt_parser_failure_fails_the_mise_gate(self) -> None:
+        self.stage_only("README.md", "broken\n")
+        completed = self.run_gate("test-mise-linux-if-changed")
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        self.assertNotIn("skipped", completed.stdout)
+        self.assertEqual(self.runs(), [])
+
+    def test_unstaged_parser_edit_cannot_change_the_decision(self) -> None:
+        self.stage_only("README.md", "apt curl wget\n")
+        tree = self.git("write-tree")
+        (self.repo / "tests" / "run-mise-linux.sh").write_text(
+            "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+        )
+        completed = self.run_gate("test-mise-linux-if-changed")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("README apt prerequisites changed", completed.stdout)
+        self.assertEqual(self.runs(), [f"run-mise-linux.sh {tree} base"])
+
+    def test_unstaged_only_apt_change_skips_the_mise_test(self) -> None:
+        (self.repo / "README.md").write_text("apt curl wget\n", encoding="utf-8")
+        completed = self.run_gate("test-mise-linux-if-changed")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("skipped", completed.stdout)
+        self.assertEqual(self.runs(), [])
+
+
 class ReadmeScriptTablesTests(unittest.TestCase):
     """Pin the README script tables to the scripts chezmoi deploys and the rest of bin/."""
 

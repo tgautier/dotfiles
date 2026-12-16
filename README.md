@@ -323,7 +323,7 @@ Chezmoi installs these scripts into `~/.bin`, which `zshenv` adds to `PATH` alon
 | `op-ssh-sign` | Cross-platform 1Password SSH signing (WSL delegates to `op-ssh-sign-wsl`) |
 | `wsl/op`      | WSL-only `op` that runs the WinGet-installed Windows 1Password CLI        |
 
-The other scripts in `bin/` are not on `PATH`. Recipes, or the bootstrap steps, run them from the checkout.
+Chezmoi does not install the other scripts in `bin/`. Recipes, or the bootstrap steps, run them from the checkout.
 
 | Script               | Run by                                                                                | Description                                                        |
 | -------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |

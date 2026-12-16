@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `just test-local-gate` passes when `TMPDIR` contains a `$` followed by a variable name. The fixture wrote its origin path into a generated script inside double quotes, so the shell expanded it; it now writes the path shell-quoted, and every fixture path carries a literal `$HOME` so a regression fails the suite (#4).
+
 - The README's scripts section lists only `op-ssh-sign` and `wsl/op` as installed into `~/.bin`, and lists the other `bin/` scripts with the recipe or bootstrap step that runs each, since chezmoi never installs `chezmoi-cutover` into `~/.bin`. `just test-setup-helpers` checks both tables against the tracked scripts (#10).
 
 - `.gitignore` ignores `__pycache__/` at any depth, so Python bytecode a test run leaves behind no longer shows up as untracked, and `just test-setup-helpers` checks it (#11).

@@ -22,7 +22,11 @@ for leaked_git_var in "${LEAKED_GIT_VARS[@]}"; do
 done
 
 source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-fixture_root=$(mktemp -d) || exit 1
+fixture_base=$(mktemp -d) || exit 1
+# A literal `$HOME` in every fixture path fails the suite whenever a fixture
+# path spliced into generated shell source is expanded there (#4).
+# shellcheck disable=SC2016 # the dollar sign is meant literally
+fixture_root="$fixture_base/dollar"'$HOME'
 repo="$fixture_root/repo"
 tools="$fixture_root/tools"
 home="$fixture_root/home"
@@ -31,7 +35,7 @@ pass=0
 fail=0
 
 cleanup() {
-  rm -rf -- "$fixture_root"
+  rm -rf -- "$fixture_base"
 }
 trap cleanup EXIT
 
@@ -511,13 +515,15 @@ fi
 
 printf '%s\n' clean >"$repo/tracked"
 bare_repo="$fixture_root/publish-origin.git"
-awk -v origin="$bare_repo" '
+# Pass the path shell-quoted and through the environment: awk -v would
+# process backslashes, and a double-quoted value would expand any $NAME.
+QUOTED_ORIGIN=$(printf '%q' "$bare_repo") awk '
   /^readonly LOCAL_CI_REPO_SLUG=/ {
     print "readonly LOCAL_CI_REPO_SLUG=\"fixture/repo\""
     next
   }
   /^readonly LOCAL_CI_ORIGIN_URL=/ {
-    printf "readonly LOCAL_CI_ORIGIN_URL=\"%s\"\n", origin
+    print "readonly LOCAL_CI_ORIGIN_URL=" ENVIRON["QUOTED_ORIGIN"]
     next
   }
   { print }

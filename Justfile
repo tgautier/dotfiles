@@ -595,6 +595,7 @@ setup: _ensure-profile
     #    rather than declared as a dependency because dependencies run before
     #    the recipe body, and chezmoi comes from mise in step 2.
     just link
+    just _mise-global-fallback
 
     # 4. Git hooks + review tooling.
     just git-hooks
@@ -606,6 +607,31 @@ setup: _ensure-profile
 
     # 6. Default editor associations (macOS only; no-ops elsewhere).
     just set-default-editor
+
+# Transitional, until the private companion owns the global mise config (#18):
+# `just link` no longer deploys ~/.config/mise, so link the tracked config
+# where a machine has none yet, as chezmoi used to. A new shell then still
+# resolves the pinned tools. Any existing config.toml, whoever provides it, is
+# left alone; a lock or sidecar link without one is an unknown state, refused.
+_mise-global-fallback:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target="$HOME/.config/mise"
+    source={{ quote(dotfiles_dir / "config/mise") }}
+    if [[ -e "$target/config.toml" || -L "$target/config.toml" ]]; then
+        exit 0
+    fi
+    for name in mise.lock .mise; do
+        if [[ -e "$target/$name" || -L "$target/$name" ]]; then
+            echo "setup: $target/$name exists without $target/config.toml; move it aside and rerun just setup" >&2
+            exit 1
+        fi
+    done
+    mkdir -p "$target"
+    for name in config.toml mise.lock .mise; do
+        ln -s "$source/$name" "$target/$name"
+    done
+    echo "setup: linked $target to the tracked config/mise"
 
 [doc("Wire the tracked Git hooks in this checkout or worktree")]
 git-hooks:
@@ -1046,10 +1072,10 @@ lint-mise:
     fi
     echo "lint-mise: installs resolve from the lock and leave it unchanged; project tools stay unlocked"
 
-# Reject secret-shaped content in the mise config. This file is deployed as a
-# SYMLINK into this public checkout (see docs/chezmoi-targets.tsv), so mise
-# writes straight through to a tracked, public file: `mise use`, `mise settings
-# set` and `mise upgrade --bump` all edit it in place. Tool pins are fine, but
+# Reject secret-shaped content in the mise config. `just update-mise` writes
+# this tracked, public file directly, and a machine whose
+# ~/.config/mise/config.toml still links here has `mise use`, `mise settings
+# set` and `mise upgrade --bump` edit it in place too. Tool pins are fine, but
 # an `[env]` table or a credential-shaped key would be committed to a public
 # repo by a tool the operator never asked to review. Blocked outright rather
 # than reviewed by eye, per claude/rules/public-repo-hygiene.md: the operator

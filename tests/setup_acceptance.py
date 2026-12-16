@@ -313,11 +313,7 @@ def verify_public_targets(public: Path, home: Path) -> set[Path]:
     for row in read_manifest(public / "docs/chezmoi-targets.tsv"):
         target = home / row["target"]
         disposition = row["disposition"]
-        if disposition == "shadow" and row["mode"] == "symlink":
-            # A symlink_ source deploys a link into the checkout.
-            assert_symlink_target(target, public / row["source"])
-            targets.add(target)
-        elif disposition == "shadow":
+        if disposition == "shadow":
             mode = 0o755 if row["mode"] == "executable" else 0o644
             assert_regular_target(target, public / "home" / row["chezmoi_source"], mode)
             targets.add(target)
@@ -501,6 +497,28 @@ def case_label(profile_name: str | None, companion: bool) -> str:
     return f"{platform_name}{profile_part}/{companion_part}"
 
 
+def verify_mise_global(public: Path, home: Path) -> set[Path]:
+    """Require a global mise config, linked into the checkout unless owned.
+
+    `just setup` links the tracked config/mise where a machine has no global
+    config yet. A config the companion provides resolves elsewhere and is
+    verified with its own targets.
+    """
+
+    directory = home / ".config/mise"
+    config = directory / "config.toml"
+    try:
+        resolved = config.resolve(strict=True)
+    except OSError as exc:
+        raise AcceptanceError(f"setup left no global mise config: {exc}") from exc
+    if not resolved.is_relative_to(public.resolve(strict=True)):
+        return set()
+    targets = {directory / name for name in ("config.toml", "mise.lock", ".mise")}
+    for target in targets:
+        assert_symlink_target(target, public / "config/mise" / target.name)
+    return targets
+
+
 def run_case(
     public_source: Path,
     private_source: Path | None,
@@ -551,6 +569,7 @@ def run_case(
                 expose_output=private is None,
             )
             managed_targets = verify_public_targets(public, home)
+            managed_targets.update(verify_mise_global(public, home))
             if private:
                 managed_targets.update(
                     verify_private_targets(private, home, environment)

@@ -614,8 +614,9 @@ setup: _ensure-profile
 # `just link` deploys. A new shell then still resolves the pinned tools. Any
 # existing config.toml, whoever provides it, is left alone. A lock or sidecar
 # link already pointing into that checkout is kept, so an interrupted run
-# completes on the next one; anything else there is refused. config.toml is
-# linked last, so its presence means the set is complete.
+# completes on the next one; anything else there, or a checkout missing one of
+# the three sources, is refused before any link is made. config.toml is linked
+# last, so its presence means the set is complete.
 _mise-global-fallback:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -625,6 +626,13 @@ _mise-global-fallback:
         exit 0
     fi
     source=$(cd "$public_dir/config/mise" && pwd -P)
+    # Check every source and destination before the first link, so a refusal
+    # leaves HOME as it was.
+    if [[ ! -f "$source/config.toml" || ! -f "$source/mise.lock" || ! -d "$source/.mise" ]]; then
+        echo "setup: $source lacks config.toml, mise.lock or .mise; check DOTFILES_DIR" >&2
+        exit 1
+    fi
+    missing=()
     for name in mise.lock .mise config.toml; do
         link="$target/$name"
         if [[ -L "$link" && "$(readlink "$link")" == "$source/$name" ]]; then
@@ -634,8 +642,11 @@ _mise-global-fallback:
             echo "setup: $link exists without $target/config.toml and does not link to $source/$name; move it aside and rerun just setup" >&2
             exit 1
         fi
-        mkdir -p "$target"
-        ln -s "$source/$name" "$link"
+        missing+=("$name")
+    done
+    mkdir -p "$target"
+    for name in ${missing[@]+"${missing[@]}"}; do
+        ln -s "$source/$name" "$target/$name"
     done
     echo "setup: linked $target to $source"
 

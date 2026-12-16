@@ -992,14 +992,37 @@ class MiseGlobalFallbackTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_linked()
 
-    def test_foreign_lock_without_config_is_refused(self) -> None:
-        self.target.mkdir(parents=True)
-        (self.target / "mise.lock").write_text("", encoding="utf-8")
-        result = self.run_fallback()
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("move it aside", result.stderr)
-        self.assertFalse((self.target / "config.toml").is_symlink())
-        self.assertFalse((self.target / ".mise").is_symlink())
+    def assert_no_new_links(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(unlinked=name):
+                self.assertFalse((self.target / name).is_symlink())
+
+    def test_foreign_entry_without_config_is_refused_before_any_link(self) -> None:
+        # The sidecar case matters most: it is checked after the lock, so a
+        # loop that links as it goes would leave a lock link behind.
+        for name, make in (
+            ("mise.lock", lambda path: path.write_text("", encoding="utf-8")),
+            (".mise", lambda path: path.mkdir()),
+        ):
+            with self.subTest(name):
+                self.target.mkdir(parents=True)
+                make(self.target / name)
+                result = self.run_fallback()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("move it aside", result.stderr)
+                self.assert_no_new_links()
+                shutil.rmtree(self.target)
+
+    def test_incomplete_checkout_is_refused_before_any_link(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name):
+                moved = self.source.parent / f"moved-{name}"
+                (self.source / name).rename(moved)
+                result = self.run_fallback()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("check DOTFILES_DIR", result.stderr)
+                self.assert_no_new_links()
+                moved.rename(self.source / name)
 
 
 class RepositoryIgnoreTests(unittest.TestCase):

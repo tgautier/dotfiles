@@ -1747,24 +1747,36 @@ test-mise-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
     watched=(config/mise/config.toml config/mise/mise.lock config/mise/.mise zshenv tests/mise-linux.Dockerfile tests/run-mise-linux.sh)
+    # The test runs these from the working copy, not from the tree it archives.
+    harness=(tests/run-mise-linux.sh tests/mise-linux.Dockerfile)
     if ! tree=$(git write-tree); then
         echo "test-mise-linux: cannot write the staged tree; resolve unmerged paths first" >&2
         exit 1
     fi
+    run_staged() {
+        if ! git diff --quiet "$tree" -- "${harness[@]}"; then
+            echo "test-mise-linux: the working copy of $(git diff --name-only "$tree" -- "${harness[@]}" | paste -sd ' ' -) differs from the staged tree, and the test runs it from the working copy; stage or restore it and rerun" >&2
+            exit 1
+        fi
+        exec bash tests/run-mise-linux.sh --rev "$tree"
+    }
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-mise-linux: no merge base with origin/main; running the full test"
-        exec bash tests/run-mise-linux.sh --rev "$tree"
+        run_staged
     fi
     reason=""
     if ! git diff --quiet "$base" "$tree" -- "${watched[@]}"; then
         reason="a watched file changed"
     else
-        base_readme=$(mktemp)
-        trap 'rm -f -- "${base_readme:-}" "${tree_readme:-}"' EXIT
-        tree_readme=$(mktemp)
-        git show "$base:README.md" >"$base_readme"
-        git show "$tree:README.md" >"$tree_readme"
-        if [[ "$(bash tests/run-mise-linux.sh --apt-packages "$base_readme")" != "$(bash tests/run-mise-linux.sh --apt-packages "$tree_readme")" ]]; then
+        work=$(mktemp -d)
+        trap 'rm -rf -- "${work:-}"' EXIT
+        git show "$base:README.md" >"$work/base-README.md"
+        git show "$tree:README.md" >"$work/README.md"
+        # The staged parser, so an unstaged edit cannot change the decision.
+        git show "$tree:tests/run-mise-linux.sh" >"$work/run-mise-linux.sh"
+        base_packages=$(bash "$work/run-mise-linux.sh" --apt-packages "$work/base-README.md")
+        tree_packages=$(bash "$work/run-mise-linux.sh" --apt-packages "$work/README.md")
+        if [[ "$base_packages" != "$tree_packages" ]]; then
             reason="the README apt prerequisites changed"
         fi
     fi
@@ -1773,7 +1785,7 @@ test-mise-linux-if-changed:
         exit 0
     fi
     echo "test-mise-linux: running because $reason in the staged tree since ${base:0:12}"
-    bash tests/run-mise-linux.sh --rev "$tree"
+    run_staged
 
 [doc("Deploy the shell files with just link in a Linux container and start zsh, failing on any startup error")]
 test-zsh-linux:
@@ -1789,13 +1801,22 @@ test-zsh-linux-if-changed:
     #!/usr/bin/env bash
     set -euo pipefail
     watched=(zshenv zprofile zshrc zlogin zsh home/dot_zshenv home/dot_zprofile home/dot_zshrc home/dot_zlogin home/dot_zsh tests/run-zsh-linux.sh tests/setup-acceptance.Dockerfile tests/build-setup-acceptance-image.sh tests/mise_python_pin.py config/mise/config.toml config/mise/mise.lock)
+    # The test runs these from the working copy, not from the tree it archives.
+    harness=(tests/run-zsh-linux.sh tests/build-setup-acceptance-image.sh tests/mise_python_pin.py tests/setup-acceptance.Dockerfile)
     if ! tree=$(git write-tree); then
         echo "test-zsh-linux: cannot write the staged tree; resolve unmerged paths first" >&2
         exit 1
     fi
+    run_staged() {
+        if ! git diff --quiet "$tree" -- "${harness[@]}"; then
+            echo "test-zsh-linux: the working copy of $(git diff --name-only "$tree" -- "${harness[@]}" | paste -sd ' ' -) differs from the staged tree, and the test runs it from the working copy; stage or restore it and rerun" >&2
+            exit 1
+        fi
+        JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh --rev "$tree"
+    }
     if ! base=$(git merge-base HEAD origin/main 2>/dev/null); then
         echo "test-zsh-linux: no merge base with origin/main; running the full test"
-        JUST={{ quote(just_executable()) }} exec bash tests/run-zsh-linux.sh --rev "$tree"
+        run_staged
     fi
     if git diff --quiet "$base" "$tree" -- "${watched[@]}"; then
         echo "test-zsh-linux: skipped, no zsh startup file, test file or Python pin changed in the staged tree since ${base:0:12}"
@@ -1803,4 +1824,4 @@ test-zsh-linux-if-changed:
     fi
     changed=$(git diff --name-only "$base" "$tree" -- "${watched[@]}" | paste -sd ' ' -)
     echo "test-zsh-linux: running because these changed in the staged tree since ${base:0:12}: $changed"
-    JUST={{ quote(just_executable()) }} bash tests/run-zsh-linux.sh --rev "$tree"
+    run_staged

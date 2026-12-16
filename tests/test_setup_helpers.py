@@ -1053,7 +1053,10 @@ class ContainerGateTreeTests(unittest.TestCase):
         #!/usr/bin/env bash
         set -euo pipefail
         case "$#:${1:-}" in
-            2:--apt-packages) grep '^apt ' "$2" || true ;;
+            2:--apt-packages)
+                if grep '^broken' "$2" >/dev/null; then exit 3; fi
+                grep '^apt ' "$2" || true
+                ;;
             2:--rev) printf '%s %s\\n' "$(basename "$0")" "$2" >>"$GATE_LOG" ;;
             *) printf '%s unexpected %s\\n' "$(basename "$0")" "$*" >>"$GATE_LOG" ;;
         esac
@@ -1091,6 +1094,8 @@ class ContainerGateTreeTests(unittest.TestCase):
         (self.repo / "README.md").write_text("apt curl\n", encoding="utf-8")
         for name in ("run-mise-linux.sh", "run-zsh-linux.sh"):
             (self.repo / "tests" / name).write_text(self.STUB, encoding="utf-8")
+        for name in ("mise-linux.Dockerfile", "setup-acceptance.Dockerfile"):
+            (self.repo / "tests" / name).write_text("FROM base\n", encoding="utf-8")
         self.git("init", "-q", "-b", "main")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "base")
@@ -1185,6 +1190,64 @@ class ContainerGateTreeTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("README apt prerequisites changed", completed.stdout)
         self.assertEqual(self.runs(), [f"run-mise-linux.sh {tree}"])
+
+    def test_without_a_merge_base_both_tests_run_on_the_staged_tree(self) -> None:
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.stage_only("zshenv", "staged\n")
+        tree = self.git("write-tree")
+        for recipe in ("test-mise-linux-if-changed", "test-zsh-linux-if-changed"):
+            with self.subTest(recipe=recipe):
+                completed = self.run_gate(recipe)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn("no merge base", completed.stdout)
+        self.assertEqual(
+            self.runs(), [f"run-mise-linux.sh {tree}", f"run-zsh-linux.sh {tree}"]
+        )
+
+    def test_harness_working_copy_differing_from_the_staged_tree_fails(self) -> None:
+        for recipe, dockerfile in (
+            ("test-mise-linux-if-changed", "tests/mise-linux.Dockerfile"),
+            ("test-zsh-linux-if-changed", "tests/setup-acceptance.Dockerfile"),
+        ):
+            with self.subTest(recipe=recipe):
+                self.stage_only(dockerfile, "FROM staged\n")
+                completed = self.run_gate(recipe)
+                self.assertEqual(completed.returncode, 1, completed.stdout)
+                self.assertIn(
+                    f"the working copy of {dockerfile} differs from the staged tree",
+                    completed.stderr,
+                )
+                self.git("reset", "-q", "--", dockerfile)
+        self.assertEqual(self.runs(), [])
+
+    def test_harness_working_copy_matching_the_staged_tree_runs(self) -> None:
+        dockerfile = self.repo / "tests" / "mise-linux.Dockerfile"
+        dockerfile.write_text("FROM staged\n", encoding="utf-8")
+        self.git("add", "tests/mise-linux.Dockerfile")
+        tree = self.git("write-tree")
+        completed = self.run_gate("test-mise-linux-if-changed")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.runs(), [f"run-mise-linux.sh {tree}"])
+
+    def test_apt_parser_failure_fails_the_mise_gate(self) -> None:
+        self.stage_only("README.md", "broken\n")
+        completed = self.run_gate("test-mise-linux-if-changed")
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        self.assertNotIn("skipped", completed.stdout)
+        self.assertEqual(self.runs(), [])
+
+    def test_unstaged_parser_edit_cannot_change_the_decision(self) -> None:
+        self.stage_only("README.md", "apt curl wget\n")
+        (self.repo / "tests" / "run-mise-linux.sh").write_text(
+            "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+        )
+        completed = self.run_gate("test-mise-linux-if-changed")
+        self.assertIn("README apt prerequisites changed", completed.stdout)
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn(
+            "the working copy of tests/run-mise-linux.sh differs", completed.stderr
+        )
+        self.assertEqual(self.runs(), [])
 
     def test_unstaged_only_apt_change_skips_the_mise_test(self) -> None:
         (self.repo / "README.md").write_text("apt curl wget\n", encoding="utf-8")

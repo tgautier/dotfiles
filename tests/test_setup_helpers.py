@@ -672,8 +672,8 @@ def justfile_python_files() -> list[str]:
     raise AssertionError("the Justfile has no python_files assignment")
 
 
-class LinuxAppTests(unittest.TestCase):
-    """Pin when linux-app runs the private companion's app recipe, and its wiring."""
+class PrivateLinuxRecipeTests(unittest.TestCase):
+    """Pin when linux-app and linux-apt act on the private companion, and the wiring."""
 
     PRIVATE_RECIPE = (
         "linux-app-install *args:\n"
@@ -706,6 +706,8 @@ class LinuxAppTests(unittest.TestCase):
         self.proc_version.write_text("Linux version 7.0.0-generic\n", encoding="utf-8")
         stubs = {
             "uname": '#!/bin/sh\nprintf "%s\\n" "$FAKE_UNAME"\n',
+            "sudo": '#!/bin/sh\nprintf "sudo %s\\n" "$*" >> "$APP_LOG"\n',
+            "apt-get": "#!/bin/sh\nexit 0\n",
             # Reads a fixture in place of /proc/version, so the WSL branch is
             # reachable on any host; every other grep call is passed through.
             "grep": (
@@ -744,8 +746,13 @@ class LinuxAppTests(unittest.TestCase):
         (self.private / "justfile").write_text(content, encoding="utf-8")
 
     def run_linux_app(self, **environment: str) -> subprocess.CompletedProcess[str]:
+        return self.run_recipe("linux-app", **environment)
+
+    def run_recipe(
+        self, recipe: str, **environment: str
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), "linux-app"],
+            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), recipe],
             env=dict(self.environment, **environment),
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -788,6 +795,67 @@ class LinuxAppTests(unittest.TestCase):
         completed = self.run_linux_app()
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("cannot list the recipes", completed.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def make_private_unsearchable(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root can search a directory without the search bit")
+        self.private.chmod(0)
+        self.addCleanup(self.private.chmod, 0o755)
+
+    def test_unsearchable_checkout_fails_instead_of_skipping(self) -> None:
+        self.write_private_justfile(self.PRIVATE_RECIPE)
+        self.make_private_unsearchable()
+        completed = self.run_linux_app()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("cannot read the private companion justfile", completed.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_checkout_under_a_regular_file_fails_instead_of_skipping(self) -> None:
+        blocker = self.private.parent / "blocker"
+        blocker.write_text("", encoding="utf-8")
+        completed = self.run_linux_app(DOTFILES_PRIVATE_DIR=str(blocker / "private"))
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("cannot read the private companion justfile", completed.stderr)
+
+    def test_dangling_checkout_symlink_fails_instead_of_skipping(self) -> None:
+        self.private.symlink_to(self.private.parent / "nowhere")
+        completed = self.run_linux_app()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("cannot read the private companion justfile", completed.stderr)
+
+    def test_checkout_under_missing_directories_skips(self) -> None:
+        deep = self.private.parent / "missing" / "deeper" / "private"
+        completed = self.run_linux_app(DOTFILES_PRIVATE_DIR=str(deep))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("no private companion justfile", completed.stdout)
+
+    def test_linux_apt_installs_a_present_list(self) -> None:
+        (self.private / "apt").mkdir(parents=True)
+        (self.private / "apt" / "packages.linux").write_text(
+            "# comment\npkg-one\n", encoding="utf-8"
+        )
+        completed = self.run_recipe("linux-apt")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.calls(), ["sudo apt-get update", "sudo apt-get install -y pkg-one"]
+        )
+
+    def test_linux_apt_skips_an_absent_checkout(self) -> None:
+        completed = self.run_recipe("linux-apt")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("nothing to install", completed.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_linux_apt_fails_on_an_unsearchable_checkout(self) -> None:
+        (self.private / "apt").mkdir(parents=True)
+        (self.private / "apt" / "packages.linux").write_text(
+            "pkg-one\n", encoding="utf-8"
+        )
+        self.make_private_unsearchable()
+        completed = self.run_recipe("linux-apt")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("cannot read the private apt list", completed.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_wsl_does_nothing(self) -> None:

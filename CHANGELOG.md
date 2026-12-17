@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026-12-17]
+
+### Added
+
+- `just linux-app` runs the private companion's `linux-app-install` recipe with no argument on native Linux, and does nothing on macOS or WSL. `just linux-system` runs it after `linux-apt`, and `just update` after `update-apt`, so a fresh setup and a routine update install and update the applications that recipe manages. It skips, saying so, when the private checkout, its justfile or that recipe is absent; a checkout it cannot search, a private justfile just cannot read, or a failing recipe fails it (#25).
+
+### Fixed
+
+- `just linux-apt` fails when the private checkout exists but cannot be searched, or sits below a regular file or behind a dangling symlink, instead of treating its apt lists as absent and installing nothing (#25).
+
 ## [2026-12-16]
 
 ### Added

@@ -379,11 +379,40 @@ _linux-apt-base-warn:
         echo "setup: missing README step 3 apt packages (install with 'just linux-apt-base'): $(paste -sd ' ' - <<<"$missing")" >&2
     fi
 
+# Prints present or absent for a path, and fails when it cannot tell: a path
+# whose nearest existing ancestor is not a searchable directory (unsearchable,
+# a regular file, or a dangling symlink) fails, so a checkout this user cannot
+# read is never mistaken for one that is not there.
+[no-exit-message]
+[positional-arguments]
+[private]
+_path-state path:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    path=$1
+    if [[ -e "$path" ]]; then
+        echo present
+        exit 0
+    fi
+    probe=$path
+    while [[ ! -e "$probe" && ! -L "$probe" ]]; do
+        parent=$(dirname -- "$probe")
+        [[ "$parent" != "$probe" ]] || break
+        probe=$parent
+    done
+    if [[ -d "$probe" && -x "$probe" ]]; then
+        echo absent
+        exit 0
+    fi
+    echo "cannot tell whether $path exists: $probe is not a searchable directory" >&2
+    exit 1
+
 # Packages listed one per line (# starts a comment) in the private companion's
 # apt lists: apt/packages.linux on every Linux host, WSL included, plus
 # apt/packages.linux-native on native Linux only (desktop and GUI build
 # libraries). Either file may be absent. Keeps machine- and project-specific
-# system packages out of this public repo. Needs sudo.
+# system packages out of this public repo. A list that cannot be read, or whose
+# checkout cannot be searched, fails instead of being skipped. Needs sudo.
 [doc("Install the private companion's apt lists: packages.linux everywhere, packages.linux-native off WSL")]
 linux-apt:
     #!/usr/bin/env bash
@@ -398,12 +427,20 @@ linux-apt:
     fi
     packages=()
     for list in "${lists[@]}"; do
-        [[ -e "$list" ]] || continue
+        if ! state=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _path-state "$list"); then
+            echo "linux-apt: cannot read the private apt list $list" >&2
+            exit 1
+        fi
+        [[ "$state" == present ]] || continue
         # A failing sed (unreadable list) aborts here under set -e instead of
         # yielding an empty package set.
         entries=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$list")
         [[ -n "$entries" ]] || continue
-        mapfile -t -O "${#packages[@]}" packages <<<"$entries"
+        # A read loop, not mapfile, which the Bash 3.2 that macOS ships lacks;
+        # the test suite runs this recipe there with the platform stubbed.
+        while IFS= read -r entry; do
+            packages+=("$entry")
+        done <<<"$entries"
     done
     if (( ${#packages[@]} == 0 )); then
         echo "linux-apt: no packages in the private apt lists; nothing to install"
@@ -412,10 +449,43 @@ linux-apt:
     sudo apt-get update
     sudo apt-get install -y "${packages[@]}"
 
+# The private companion's linux-app-install recipe installs or updates the
+# applications only some machines need. Run with no argument it handles all of
+# them, needs sudo, and refuses WSL and root itself, so this runs it on native
+# Linux only and does nothing elsewhere. It skips, saying so, when the private
+# checkout, its justfile or that recipe is absent, the way linux-apt skips
+# absent lists. A checkout it cannot search, a private justfile just cannot
+# read, or a failing recipe fails this recipe instead of skipping.
+[doc("Install or update the private companion's Linux apps (native Linux only; skipped when absent)")]
+linux-app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(uname -s)" != Linux ]] || grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+        exit 0
+    fi
+    justfile={{ quote(private_dir / "justfile") }}
+    if ! state=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _path-state "$justfile"); then
+        echo "linux-app: cannot read the private companion justfile $justfile" >&2
+        exit 1
+    fi
+    if [[ "$state" == absent ]]; then
+        echo "linux-app: no private companion justfile at $justfile; skipping"
+        exit 0
+    fi
+    if ! recipes=$({{ quote(just_executable()) }} --justfile "$justfile" --summary); then
+        echo "linux-app: cannot list the recipes in $justfile" >&2
+        exit 1
+    fi
+    if [[ " $recipes " != *" linux-app-install "* ]]; then
+        echo "linux-app: $justfile has no linux-app-install recipe; skipping"
+        exit 0
+    fi
+    exec {{ quote(just_executable()) }} --justfile "$justfile" linux-app-install
+
 # linux-git runs first: its Ubuntu check must reject an unsupported host before
 # any other dependency changes apt state.
-[doc("Install the native Linux system layer: Git, base apt packages, 1Password, Docker Engine, Tailscale, private apt packages")]
-linux-system: linux-git linux-apt-base linux-1password linux-docker linux-tailscale linux-apt
+[doc("Install the native Linux system layer: Git, base apt packages, 1Password, Docker Engine, Tailscale, private apt packages and apps")]
+linux-system: linux-git linux-apt-base linux-1password linux-docker linux-tailscale linux-apt linux-app
 
 [doc("Remove the retired iTerm2 symlink after migrating to Ghostty")]
 cleanup-retired-iterm:
@@ -1175,9 +1245,10 @@ lint-mise-config-hygiene:
     fi
     echo "mise config hygiene OK ($caught planted secrets caught, $survived allowed lines survived)"
 
-# Update everything (brew, mac app store, mise, rust). The lagging-cask step
-# runs last so it lists only apps that every upgrade step left behind.
-update: update-apt update-brew update-mas update-mise update-rust update-lagging-casks
+# Update everything (apt and the private Linux apps, brew, mac app store, mise,
+# rust). The lagging-cask step runs last so it lists only apps that every
+# upgrade step left behind.
+update: update-apt linux-app update-brew update-mas update-mise update-rust update-lagging-casks
 
 # Resolve through symlink so this works when just finds ~/.justfile
 dotfiles_dir := parent_directory(canonicalize(justfile()))

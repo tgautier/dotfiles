@@ -68,7 +68,7 @@ fi
 just --justfile "$public_dir/Justfile" setup
 
 # System layer: Git from the Git maintainers' PPA, 1Password (already present),
-# Docker Engine, Tailscale, private apt lists.
+# Docker Engine, Tailscale, private apt lists and the private companion's apps.
 just --justfile "$public_dir/Justfile" linux-system
 
 # gh signs in through the browser; the SSH key already lives in 1Password.

@@ -436,7 +436,11 @@ linux-apt:
         # yielding an empty package set.
         entries=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$list")
         [[ -n "$entries" ]] || continue
-        mapfile -t -O "${#packages[@]}" packages <<<"$entries"
+        # A read loop, not mapfile, which the Bash 3.2 that macOS ships lacks;
+        # the test suite runs this recipe there with the platform stubbed.
+        while IFS= read -r entry; do
+            packages+=("$entry")
+        done <<<"$entries"
     done
     if (( ${#packages[@]} == 0 )); then
         echo "linux-apt: no packages in the private apt lists; nothing to install"

@@ -12,7 +12,12 @@ Every `Write`, `Edit`, and `git add` in this working tree ships to a public GitH
 
 Personal financial workflows, vault-specific content, employer-tied notes, colleague names, and the global Claude Code config (rules, skills, hooks) all live in `dotfiles-private`, never here.
 
-Discretion is about content, never quality. This repo keeps its full gates, tests, and pinned checks. What it leaves out is anything that only some machines or uses need, or that reveals the owner's setup: such a Linux package goes to the private apt lists that `just linux-apt` reads, not the README's step 3 list, and an app only one Mac needs goes to that profile's Brewfile overlay in the private checkout (`.claude/rules/brewfile.md`). Public issue, PR, and commit text describes the change, not what the owner mounts, runs, or tests. Keep tooling on the existing layers (apt, mise, Homebrew on macOS) rather than adding a Python `.venv` or packaging. Standing preferences like this belong in this file or the README, never in session memory.
+## Mission
+
+1. One command per job. A fresh machine becomes usable through the documented setup commands, and `just update` keeps everything current, without the operator knowing the internals.
+1. The tooling is the only path: declared recipes that check their result.
+1. Public holds generic machinery and reveals as little as possible about the setup. Personal choices live in the private companion behind generic hooks. Discretion is about content, never quality. This repo keeps its full gates, tests, and pinned checks. What it leaves out is anything that only some machines or uses need, or that reveals the owner's setup: such a Linux package goes to the private apt lists that `just linux-apt` reads, not the README's step 3 list, and an app only one Mac needs goes to that profile's Brewfile overlay in the private checkout (`.claude/rules/brewfile.md`). Public issue, PR, and commit text describes the change, not what the owner mounts, runs, or tests. Keep tooling on the existing layers (apt, mise, Homebrew on macOS) rather than adding a Python `.venv` or packaging. Standing preferences like this belong in this file or the README, never in session memory.
+1. Safety serves usability.
 
 ## Repository Overview
 

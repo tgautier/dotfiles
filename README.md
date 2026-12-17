@@ -195,7 +195,7 @@ Clone this repo over HTTPS as in WSL side step 5, then run from a terminal:
 bash ~/Workspace/tgautier/dotfiles/bin/bootstrap-ubuntu [PRIVATE_REMOTE]
 ```
 
-It installs the step 3 apt packages, mise with every pinned tool (`just` and `gh` included) and 1Password (amd64), pins GitHub's SSH host keys, clones the optional private companion over SSH, runs `just setup` and `just linux-system` (Git from the Git maintainers' PPA, the step 3 apt list, 1Password, Docker Engine, Tailscale and the private apt lists), then signs `gh` in through the browser with SSH as its Git protocol. On Linux, `just update` also installs any missing step 3 package and upgrades apt packages. It is rerunnable. Log out and back in afterwards.
+It installs the step 3 apt packages, mise with every pinned tool (`just` and `gh` included) and 1Password (amd64), pins GitHub's SSH host keys, clones the optional private companion over SSH, runs `just setup` and `just linux-system` (Git from the Git maintainers' PPA, the step 3 apt list, 1Password, Docker Engine, Tailscale, the private apt lists and the private companion's Linux apps), then signs `gh` in through the browser with SSH as its Git protocol. On Linux, `just update` also installs any missing step 3 package and upgrades apt packages, and on native Linux it then runs `just linux-app`. That recipe runs the private companion's `linux-app-install` recipe with no argument and fails when it fails; it skips, saying so, when the private checkout, its justfile or that recipe is absent. It is rerunnable. Log out and back in afterwards.
 
 ## Who installs what
 
@@ -226,6 +226,8 @@ Or run individual update steps:
 | Recipe                      | Description                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------- |
 | `just update`               | Run all update steps below                                                            |
+| `just update-apt`           | Install missing step 3 apt packages and upgrade apt packages (Linux only)             |
+| `just linux-app`            | Run the private companion's Linux app recipe (native Linux only, skipped when absent) |
 | `just update-brew`          | Update Homebrew packages and clean up                                                 |
 | `just update-mas`           | Update Mac App Store apps (skipped if no `mas`)                                       |
 | `just update-mise`          | Update mise, upgrade its tools except roborev, ruff, and ty, and refresh the lockfile |

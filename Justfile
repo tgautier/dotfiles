@@ -412,10 +412,39 @@ linux-apt:
     sudo apt-get update
     sudo apt-get install -y "${packages[@]}"
 
+# The private companion's linux-app-install recipe installs or updates the
+# applications only some machines need. Run with no argument it handles all of
+# them, needs sudo, and refuses WSL and root itself, so this runs it on native
+# Linux only and does nothing elsewhere. It skips, saying so, when the private
+# checkout, its justfile or that recipe is absent, the way linux-apt skips
+# absent lists. A private justfile just cannot read, or a failing recipe, fails
+# this recipe instead of skipping.
+[doc("Install or update the private companion's Linux apps (native Linux only; skipped when absent)")]
+linux-app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(uname -s)" != Linux ]] || grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+        exit 0
+    fi
+    justfile={{ quote(private_dir / "justfile") }}
+    if [[ ! -e "$justfile" ]]; then
+        echo "linux-app: no private companion justfile at $justfile; skipping"
+        exit 0
+    fi
+    if ! recipes=$({{ quote(just_executable()) }} --justfile "$justfile" --summary); then
+        echo "linux-app: cannot list the recipes in $justfile" >&2
+        exit 1
+    fi
+    if [[ " $recipes " != *" linux-app-install "* ]]; then
+        echo "linux-app: $justfile has no linux-app-install recipe; skipping"
+        exit 0
+    fi
+    exec {{ quote(just_executable()) }} --justfile "$justfile" linux-app-install
+
 # linux-git runs first: its Ubuntu check must reject an unsupported host before
 # any other dependency changes apt state.
-[doc("Install the native Linux system layer: Git, base apt packages, 1Password, Docker Engine, Tailscale, private apt packages")]
-linux-system: linux-git linux-apt-base linux-1password linux-docker linux-tailscale linux-apt
+[doc("Install the native Linux system layer: Git, base apt packages, 1Password, Docker Engine, Tailscale, private apt packages and apps")]
+linux-system: linux-git linux-apt-base linux-1password linux-docker linux-tailscale linux-apt linux-app
 
 [doc("Remove the retired iTerm2 symlink after migrating to Ghostty")]
 cleanup-retired-iterm:
@@ -1175,9 +1204,10 @@ lint-mise-config-hygiene:
     fi
     echo "mise config hygiene OK ($caught planted secrets caught, $survived allowed lines survived)"
 
-# Update everything (brew, mac app store, mise, rust). The lagging-cask step
-# runs last so it lists only apps that every upgrade step left behind.
-update: update-apt update-brew update-mas update-mise update-rust update-lagging-casks
+# Update everything (apt and the private Linux apps, brew, mac app store, mise,
+# rust). The lagging-cask step runs last so it lists only apps that every
+# upgrade step left behind.
+update: update-apt linux-app update-brew update-mas update-mise update-rust update-lagging-casks
 
 # Resolve through symlink so this works when just finds ~/.justfile
 dotfiles_dir := parent_directory(canonicalize(justfile()))

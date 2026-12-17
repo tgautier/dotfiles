@@ -54,7 +54,7 @@ just ci-publish
 # Wire the tracked hooks in this checkout or worktree
 just git-hooks
 
-# Update everything (brew, mas, mise, rust)
+# Update everything (apt and the private Linux apps, brew, mas, mise, rust)
 just update
 
 # Bootstrap a machine: profile, packages, symlinks, runtimes, hooks, tools

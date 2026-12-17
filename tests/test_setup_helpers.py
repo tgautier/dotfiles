@@ -672,6 +672,166 @@ def justfile_python_files() -> list[str]:
     raise AssertionError("the Justfile has no python_files assignment")
 
 
+class LinuxAppTests(unittest.TestCase):
+    """Pin when linux-app runs the private companion's app recipe, and its wiring."""
+
+    PRIVATE_RECIPE = (
+        "linux-app-install *args:\n"
+        '    printf \'install [%s]\\n\' "{{args}}" >> "$APP_LOG"\n'
+        '    exit "${APP_STATUS:-0}"\n'
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        real_grep = shutil.which("grep")
+        if real_grep is None:
+            raise RuntimeError("grep not found on PATH")
+        cls.just = just
+        cls.real_grep = real_grep
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        self.private = root / "private"
+        self.log = root / "app.log"
+        self.proc_version = root / "proc-version"
+        self.proc_version.write_text("Linux version 7.0.0-generic\n", encoding="utf-8")
+        stubs = {
+            "uname": '#!/bin/sh\nprintf "%s\\n" "$FAKE_UNAME"\n',
+            # Reads a fixture in place of /proc/version, so the WSL branch is
+            # reachable on any host; every other grep call is passed through.
+            "grep": (
+                "#!/usr/bin/env bash\n"
+                "args=()\n"
+                'for arg in "$@"; do\n'
+                "    [[ $arg == /proc/version ]] && arg=$FAKE_PROC_VERSION\n"
+                '    args+=("$arg")\n'
+                "done\n"
+                'exec "$REAL_GREP" "${args[@]}"\n'
+            ),
+        }
+        for name, body in stubs.items():
+            stub = fake_bin / name
+            stub.write_text(body, encoding="utf-8")
+            stub.chmod(0o755)
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_") and key not in {"BASH_ENV", "ENV"}
+        }
+        self.environment.update(
+            {
+                "HOME": str(root),
+                "PATH": f"{fake_bin}{os.pathsep}{self.environment['PATH']}",
+                "DOTFILES_PRIVATE_DIR": str(self.private),
+                "REAL_GREP": self.real_grep,
+                "FAKE_PROC_VERSION": str(self.proc_version),
+                "FAKE_UNAME": "Linux",
+                "APP_LOG": str(self.log),
+            }
+        )
+
+    def write_private_justfile(self, content: str) -> None:
+        self.private.mkdir(exist_ok=True)
+        (self.private / "justfile").write_text(content, encoding="utf-8")
+
+    def run_linux_app(self, **environment: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), "linux-app"],
+            env=dict(self.environment, **environment),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def calls(self) -> list[str]:
+        if not self.log.exists():
+            return []
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+    def test_present_recipe_runs_once_with_no_argument(self) -> None:
+        self.write_private_justfile(self.PRIVATE_RECIPE)
+        completed = self.run_linux_app()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls(), ["install []"])
+
+    def test_failing_recipe_fails_the_public_recipe(self) -> None:
+        self.write_private_justfile(self.PRIVATE_RECIPE)
+        completed = self.run_linux_app(APP_STATUS="3")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(self.calls(), ["install []"])
+
+    def test_absent_checkout_skips_with_a_message(self) -> None:
+        completed = self.run_linux_app()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("no private companion justfile", completed.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_justfile_without_the_recipe_skips_with_a_message(self) -> None:
+        self.write_private_justfile("linux-app-install-extra:\n    true\n")
+        completed = self.run_linux_app()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("has no linux-app-install recipe", completed.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_unreadable_private_justfile_fails_instead_of_skipping(self) -> None:
+        self.write_private_justfile("linux-app-install:\n    true\n  broken(\n")
+        completed = self.run_linux_app()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("cannot list the recipes", completed.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_wsl_does_nothing(self) -> None:
+        self.write_private_justfile(self.PRIVATE_RECIPE)
+        self.proc_version.write_text(
+            "Linux version 6.6.0-microsoft-standard-WSL2\n", encoding="utf-8"
+        )
+        completed = self.run_linux_app()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_macos_does_nothing(self) -> None:
+        self.write_private_justfile(self.PRIVATE_RECIPE)
+        completed = self.run_linux_app(FAKE_UNAME="Darwin")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_linux_system_and_update_run_it_after_their_apt_steps(self) -> None:
+        dumped = subprocess.run(
+            [
+                str(self.just),
+                "--justfile",
+                str(REPOSITORY / "Justfile"),
+                "--dump",
+                "--dump-format",
+                "json",
+            ],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+        recipes = json.loads(dumped)["recipes"]
+
+        def dependencies(name: str) -> list[str]:
+            return [
+                dependency["recipe"] for dependency in recipes[name]["dependencies"]
+            ]
+
+        self.assertEqual(dependencies("linux-system")[-2:], ["linux-apt", "linux-app"])
+        self.assertEqual(dependencies("update")[:2], ["update-apt", "linux-app"])
+
+
 class MiseAndPythonGateTests(unittest.TestCase):
     """Pin the mise-lock convergence check and lint-python's file list."""
 

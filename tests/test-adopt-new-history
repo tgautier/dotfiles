@@ -377,16 +377,22 @@ fi
 # continues from the partly moved checkout once the cause is gone.
 partial="$fixture_root/partial"
 expect_stop_then_rerun() {
-  local name=$1 lock=$2 expected=$3 remedy=${4:-} output
+  local name=$1 lock=$2 expected=$3 remedy=${4:-} output copy
   : >"$partial/.git/$lock"
+  # A tool's lockfile in the Git directory is content, not a Git lock.
+  printf 'tool lockfile\n' >"$partial/.git/hooks/uv.lock"
   if output=$(run_adopt "$partial" "$new_root" 2>&1); then
     record_fail "$name was accepted" "$output"
   elif [[ "$output" != *"$expected"* || "$output" != *"this checkout may be partly moved"* || "$output" != *"run 'just adopt-new-history $new_root' again"* ]]; then
     record_fail "$name diagnostic was missing" "$output"
   elif [[ "$(git -C "$partial" symbolic-ref refs/remotes/origin/HEAD 2>&1)" != refs/remotes/origin/main ]]; then
     record_fail "$name lost origin/HEAD" "$output"
-  elif [[ -n "$(find "$DOTFILES_BACKUP_DIR" -name '*.lock' 2>&1)" ]]; then
-    record_fail "$name: the backup copy kept a lock file" "$output"
+  elif ! copy=$(printf '%s\n' "$output" | sed -n 's/^adopt-new-history: copied the Git directory to //p') || [[ ! -d "$copy" ]]; then
+    record_fail "$name: the backup copy was not reported" "$output"
+  elif [[ -e "$copy/$lock" ]]; then
+    record_fail "$name: the backup copy kept the Git lock" "$output"
+  elif [[ "$(cat "$copy/hooks/uv.lock" 2>&1)" != "tool lockfile" ]]; then
+    record_fail "$name: the backup copy lost a tool's lockfile" "$output"
   elif ! rm -f "$partial/.git/$lock" || { [[ -n "$remedy" ]] && ! git -C "$partial" $remedy; }; then
     record_fail "$name could not be cleared for the rerun" "$output"
   elif ! output=$(run_adopt "$partial" "$new_root" 2>&1) || [[ "$(git -C "$partial" rev-parse HEAD)" != "$new_main" ]]; then

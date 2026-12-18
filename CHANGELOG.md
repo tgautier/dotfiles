@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `just setup` and `just update-mise` complete `~/.config/mise` when `config.toml` already links to the checkout's config but `mise.lock` or `.mise` is missing, as on a machine set up before all three were linked. Without the lock, `locked = true` made mise refuse every global tool, `just` included. A link counts as the checkout's whatever path it spells, so a symlinked folder or a second name for the checkout matches.
-- `just adopt-new-history` leaves stale `*.lock` files out of its backup copy of the Git directory. Git 2.53's `fsck` reports one under `refs/` as a broken ref, so the copy check refused the run and `just test-adopt-new-history` failed four cases, and a restored lock would block that ref.
+- `just adopt-new-history` leaves the stale lock files Git left on refs, `HEAD`, the index and `packed-refs` out of its backup copy of the Git directory, and keeps any other `*.lock` file. Git 2.53's `fsck` reports a lock under `refs/` as a broken ref, so the copy check refused the run and `just test-adopt-new-history` failed four cases, and a restored lock would block what it locks.
 
 ## [2026-12-17]
 

@@ -191,6 +191,17 @@ backup_git_dir() {
   cp -RLp -- "$git_dir" "$backup/git" || refuse "could not copy $git_dir to $backup"
   links=$(find "$backup/git" -type l) || refuse "could not inspect the copy at $backup/git"
   [[ -z "$links" ]] || refuse "the copy at $backup/git still holds symlinks, so it would not keep its own objects: $(printf '%s\n' "$links" | one_line)"
+  # A lock Git left on a ref, HEAD, the index or packed-refs is a stale claim
+  # by a Git process, not state. Git 2.53's fsck reports one under refs/ as a
+  # broken ref, and a lock restored with the copy would block what it locks,
+  # so the copy leaves those out. Other *.lock files, such as a tool's lockfile
+  # under hooks/, are content and stay. Relative paths keep the backup folder's
+  # name out of find's patterns.
+  (cd -- "$backup/git" && find . -type f \( \
+    -path './refs/*.lock' -o -path './worktrees/*/refs/*.lock' -o \
+    -path './HEAD.lock' -o -path './index.lock' -o -path './packed-refs.lock' -o \
+    -path './worktrees/*/HEAD.lock' -o -path './worktrees/*/index.lock' \
+    \) -exec rm -f -- {} +) || refuse "could not remove Git's lock files from the copy at $backup/git"
   git --git-dir="$backup/git" fsck --no-progress --connectivity-only >/dev/null 2>&1 || refuse "the copy at $backup/git failed git fsck"
   [[ "$(git --git-dir="$backup/git" for-each-ref --format='%(objectname) %(refname)')" == "$(git for-each-ref --format='%(objectname) %(refname)')" ]] ||
     refuse "the copy at $backup/git does not hold the same refs"

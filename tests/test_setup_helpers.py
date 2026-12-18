@@ -958,8 +958,18 @@ class MiseAndPythonGateTests(unittest.TestCase):
             if not key.startswith("GIT_")
             and key not in {"BASH_ENV", "ENV", "MISE_LOCKED"}
         }
+        # update-mise ends with _mise-global-fallback, which links into HOME
+        # from DOTFILES_DIR: keep both inside the fixture, never the real HOME.
+        self.home = root / "home"
+        self.home.mkdir()
+        self.checkout = root / "public"
+        (self.checkout / "config" / "mise" / ".mise").mkdir(parents=True)
+        for name in ("config.toml", "mise.lock"):
+            (self.checkout / "config" / "mise" / name).write_text("", encoding="utf-8")
         self.environment.update(
             {
+                "HOME": str(self.home),
+                "DOTFILES_DIR": str(self.checkout),
                 "PATH": f"{fake_bin}{os.pathsep}{self.environment['PATH']}",
                 "FAKE_CALLS": str(self.calls),
                 "FAKE_CONFIGS": str(self.configs),
@@ -1043,6 +1053,12 @@ class MiseAndPythonGateTests(unittest.TestCase):
             self.locked.read_text(encoding="utf-8").splitlines(),
             ["unset", "0", "0", "unset", "unset"],
         )
+        # The update then repairs the global mise links, as setup does.
+        source = (self.checkout / "config" / "mise").resolve()
+        for name in ("config.toml", "mise.lock", ".mise"):
+            with self.subTest(name=name):
+                link = self.home / ".config" / "mise" / name
+                self.assertEqual(link.readlink(), source / name)
 
     def test_update_mise_finds_mise_in_local_bin_off_path(self) -> None:
         self.environment["HOME"] = str(self.root)
@@ -1211,6 +1227,55 @@ class MiseGlobalFallbackTests(unittest.TestCase):
                 self.assertFalse((self.target / "mise.lock").exists())
                 self.assertFalse((self.target / "mise.lock").is_symlink())
                 config.unlink()
+
+    def test_config_link_elsewhere_is_left_alone(self) -> None:
+        other = self.home / "other" / "config.toml"
+        other.parent.mkdir()
+        other.write_text("[tools]\n", encoding="utf-8")
+        self.target.mkdir(parents=True)
+        (self.target / "config.toml").symlink_to(other)
+        result = self.run_fallback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        for name in ("mise.lock", ".mise"):
+            with self.subTest(name=name):
+                self.assertFalse((self.target / name).is_symlink())
+                self.assertFalse((self.target / name).exists())
+
+    def test_config_link_alone_gets_its_lock_and_sidecar(self) -> None:
+        # A machine set up before the lock and sidecar were linked: with
+        # locked = true, mise refuses every global tool until both exist.
+        self.target.mkdir(parents=True)
+        (self.target / "config.toml").symlink_to(self.source / "config.toml")
+        result = self.run_fallback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("linked mise.lock .mise in", result.stdout)
+        self.assert_linked()
+
+    def test_config_link_through_another_path_counts(self) -> None:
+        # The link may spell the checkout through a symlinked folder, or a
+        # second name for it, rather than the physical path setup compares.
+        alias = self.source.parent.parent.parent / "alias"
+        alias.symlink_to(self.source.parent.parent)
+        self.target.mkdir(parents=True)
+        config = self.target / "config.toml"
+        config.symlink_to(alias / "config" / "mise" / "config.toml")
+        result = self.run_fallback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.readlink(), alias / "config" / "mise" / "config.toml")
+        for name in ("mise.lock", ".mise"):
+            with self.subTest(name=name):
+                self.assertEqual((self.target / name).readlink(), self.source / name)
+
+    def test_foreign_lock_behind_a_config_link_is_refused(self) -> None:
+        self.target.mkdir(parents=True)
+        (self.target / "config.toml").symlink_to(self.source / "config.toml")
+        (self.target / "mise.lock").write_text("", encoding="utf-8")
+        result = self.run_fallback()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("move it aside", result.stderr)
+        self.assertFalse((self.target / "mise.lock").is_symlink())
+        self.assertFalse((self.target / ".mise").is_symlink())
 
     def test_interrupted_run_completes(self) -> None:
         self.target.mkdir(parents=True)

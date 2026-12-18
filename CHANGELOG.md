@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026-12-18]
+
+### Changed
+
+- mise pins argocd 3.6.7, awscli 2.44.2, codex 0.178.0, flyctl 0.5.36, gh 2.108.0, glab 1.140.0, nats-server 2.15.4, step 0.31.1, and uv 0.13.17, and `config/mise/mise.lock` holds their sha256 checksums for every locked platform (#30).
+
 ## [2026-12-17]
 
 ### Added

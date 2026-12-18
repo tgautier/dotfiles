@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - mise pins argocd 3.6.7, awscli 2.44.2, codex 0.178.0, flyctl 0.5.36, gh 2.108.0, glab 1.140.0, nats-server 2.15.4, step 0.31.1, and uv 0.13.17, and `config/mise/mise.lock` holds their sha256 checksums for every locked platform (#30).
+- mise pins doctl 2.19.0, opencode 2.6.1 and pnpm 12.30.1, and `config/mise/mise.lock` holds sha256 checksums for every locked platform for them and for node 26.15.1 (#41).
 
 ### Fixed
 

@@ -385,6 +385,8 @@ expect_stop_then_rerun() {
     record_fail "$name diagnostic was missing" "$output"
   elif [[ "$(git -C "$partial" symbolic-ref refs/remotes/origin/HEAD 2>&1)" != refs/remotes/origin/main ]]; then
     record_fail "$name lost origin/HEAD" "$output"
+  elif [[ -n "$(find "$DOTFILES_BACKUP_DIR" -name '*.lock' 2>&1)" ]]; then
+    record_fail "$name: the backup copy kept a lock file" "$output"
   elif ! rm -f "$partial/.git/$lock" || { [[ -n "$remedy" ]] && ! git -C "$partial" $remedy; }; then
     record_fail "$name could not be cleared for the rerun" "$output"
   elif ! output=$(run_adopt "$partial" "$new_root" 2>&1) || [[ "$(git -C "$partial" rev-parse HEAD)" != "$new_main" ]]; then

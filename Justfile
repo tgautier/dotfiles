@@ -681,19 +681,26 @@ setup: _ensure-profile
 # Transitional, until the private companion owns the global mise config (#18):
 # `just link` no longer deploys ~/.config/mise, so link the tracked config
 # where a machine has none yet, as chezmoi used to, from the same checkout
-# `just link` deploys. A new shell then still resolves the pinned tools. Any
-# existing config.toml, whoever provides it, is left alone. A lock or sidecar
-# link already pointing into that checkout is kept, so an interrupted run
-# completes on the next one; anything else there, or a checkout missing one of
-# the three sources, is refused before any link is made. config.toml is linked
-# last, so its presence means the set is complete.
+# `just link` deploys. A new shell then still resolves the pinned tools. An
+# existing config.toml that is not a link to that checkout's config, whoever
+# provides it, is left alone. One that is gets its lock and sidecar links too:
+# a machine set up before chezmoi linked all three has only the config link,
+# and with locked = true mise then refuses every global tool, just included.
+# A link resolving to the checkout's file counts as done whatever path it
+# spells, so an interrupted run completes on the next one; anything else
+# there, or a checkout missing one of the three sources, is refused before any
+# link is made. `just update-mise` runs this too, so an update repairs a
+# machine whose just does not come from mise.
 _mise-global-fallback:
     #!/usr/bin/env bash
     set -euo pipefail
     target="$HOME/.config/mise"
     public_dir={{ quote(public_dir) }}
-    if [[ -e "$target/config.toml" || -L "$target/config.toml" ]]; then
-        exit 0
+    config="$target/config.toml"
+    if [[ -e "$config" || -L "$config" ]]; then
+        if [[ ! -L "$config" || ! "$config" -ef "$public_dir/config/mise/config.toml" ]]; then
+            exit 0
+        fi
     fi
     source=$(cd "$public_dir/config/mise" && pwd -P)
     # Check every source and destination before the first link, so a refusal
@@ -705,20 +712,23 @@ _mise-global-fallback:
     missing=()
     for name in mise.lock .mise config.toml; do
         link="$target/$name"
-        if [[ -L "$link" && "$(readlink "$link")" == "$source/$name" ]]; then
+        if [[ -L "$link" && "$link" -ef "$source/$name" ]]; then
             continue
         fi
         if [[ -e "$link" || -L "$link" ]]; then
-            echo "setup: $link exists without $target/config.toml and does not link to $source/$name; move it aside and rerun just setup" >&2
+            echo "setup: $link does not link to $source/$name; move it aside and rerun just setup" >&2
             exit 1
         fi
         missing+=("$name")
     done
+    if (( ${#missing[@]} == 0 )); then
+        exit 0
+    fi
     mkdir -p "$target"
-    for name in ${missing[@]+"${missing[@]}"}; do
+    for name in "${missing[@]}"; do
         ln -s "$source/$name" "$target/$name"
     done
-    echo "setup: linked $target to $source"
+    echo "setup: linked ${missing[*]} in $target to $source"
 
 [doc("Wire the tracked Git hooks in this checkout or worktree")]
 git-hooks:
@@ -1443,6 +1453,7 @@ update-mise:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-outdated
     (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock
+    {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-global-fallback
 
 # Refresh this checkout's config/mise/mise.lock for every pinned tool on the
 # platforms lockfile_platforms names in config/mise/config.toml, without

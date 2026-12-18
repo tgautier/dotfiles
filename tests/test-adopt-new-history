@@ -380,6 +380,7 @@ expect_stop_then_rerun() {
   local name=$1 lock=$2 expected=$3 remedy=${4:-} output copy
   : >"$partial/.git/$lock"
   # A tool's lockfile in the Git directory is content, not a Git lock.
+  mkdir -p "$partial/.git/hooks"
   printf 'tool lockfile\n' >"$partial/.git/hooks/uv.lock"
   if output=$(run_adopt "$partial" "$new_root" 2>&1); then
     record_fail "$name was accepted" "$output"

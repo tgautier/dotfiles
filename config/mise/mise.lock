@@ -49,21 +49,21 @@ url = "https://github.com/argoproj/argo-cd/releases/download/v3.6.7/argocd-darwi
 url_api = "https://api.github.com/repos/argoproj/argo-cd/releases/assets/886421486"
 
 [[tools.awscli]]
-version = "2.44.2"
+version = "2.44.3"
 backend = "aqua:aws/aws-cli"
-specifiers = ["2.44.2"]
+specifiers = ["2.44.3"]
 
 [tools.awscli."platforms.linux-arm64"]
-checksum = "sha256:cdd0573ef9b806a0509739f8bf4a500c6b754bfcebe72e3fe96c504e4634d56e"
-url = "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.44.2.zip"
+checksum = "sha256:a29a0ffb6e22ca5cc9c9e7cdd8ae101fb8414f1ad616fd14ea9f5c9dfe02443c"
+url = "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.44.3.zip"
 
 [tools.awscli."platforms.linux-x64"]
-checksum = "sha256:42d4fca8d3bbab5de734bab00318ddda03d61a7f7dac6dfda7b683b704c1001d"
-url = "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.44.2.zip"
+checksum = "sha256:e01caa764c28810d6384793e39c25a93fa98a6bb7c4acde01d835776b297aa55"
+url = "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.44.3.zip"
 
 [tools.awscli."platforms.macos-arm64"]
-checksum = "sha256:196fd50389d71e8438d1a183e67ab7a30133bfebb1c3b74c6d494cdd8fa1b9de"
-url = "https://awscli.amazonaws.com/AWSCLIV2-2.44.2.pkg"
+checksum = "sha256:c7ca3948c42874f2e9b53c5169b9762a2d1015e438fc1e70ff84756fda604512"
+url = "https://awscli.amazonaws.com/AWSCLIV2-2.44.3.pkg"
 
 [[tools.biome]]
 version = "2.6.11"
@@ -204,27 +204,27 @@ url = "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-mac
 url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/768369798"
 
 [[tools.codex]]
-version = "0.178.0"
+version = "0.179.0"
 backend = "aqua:openai/codex"
-specifiers = ["0.178.0"]
+specifiers = ["0.179.0"]
 
 [tools.codex."platforms.linux-arm64"]
-checksum = "sha256:bff839b7a3e92e73b3258f3edf5c518ce2c14d25541430f1e74f8bbb2fcaeb5c"
-url = "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-package-aarch64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/openai/codex/releases/assets/887391334"
+checksum = "sha256:2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179"
+url = "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/openai/codex/releases/assets/898225404"
 provenance = "cosign"
 
 [tools.codex."platforms.linux-x64"]
-checksum = "sha256:493626d618ba486c9322d273f475d28ab55d45301c4827f148b702a39377a84d"
-url = "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-package-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/openai/codex/releases/assets/887396945"
+checksum = "sha256:415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf"
+url = "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/openai/codex/releases/assets/898230484"
 provenance = "cosign"
 
 [tools.codex."platforms.macos-arm64"]
-checksum = "sha256:a039520624ee9051173c11d88c46a3623d8820e17315176586573b2d3b651f8a"
+checksum = "sha256:f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333"
 checksum_source = "mise-versions"
-url = "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-package-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/openai/codex/releases/assets/887388178"
+url = "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/openai/codex/releases/assets/898221960"
 
 [[tools.deno]]
 version = "2.9.9"
@@ -351,27 +351,26 @@ url_api = "https://api.github.com/repos/fluxcd/flux2/releases/assets/860545793"
 provenance = "cosign"
 
 [[tools.flyctl]]
-version = "0.5.36"
+version = "0.5.38"
 backend = "aqua:superfly/flyctl"
-specifiers = ["0.5.36"]
+specifiers = ["0.5.38"]
 
 [tools.flyctl."platforms.linux-arm64"]
-checksum = "sha256:32f5dbd0556d938a770b0399b7e603f95396edb758cd981261b1671caf0a9379"
+checksum = "sha256:4cc1a32741acc4cb566857b9d7edb2c852040fd969a3d12119b67bdde9de74c4"
 checksum_source = "mise-versions"
-url = "https://github.com/superfly/flyctl/releases/download/v0.5.36/flyctl_0.5.36_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/892030631"
+url = "https://github.com/superfly/flyctl/releases/download/v0.5.38/flyctl_0.5.38_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/898775006"
 
 [tools.flyctl."platforms.linux-x64"]
-checksum = "sha256:47122bb40fedd1411c38f07d71859664299821609059489a31d8a63ef2871766"
-checksum_source = "mise-versions"
-url = "https://github.com/superfly/flyctl/releases/download/v0.5.36/flyctl_0.5.36_Linux_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/892030650"
+checksum = "sha256:14803c114f6fa127b84040e674bb59c59a0b02a6c4b028de522a6a7530ed3940"
+url = "https://github.com/superfly/flyctl/releases/download/v0.5.38/flyctl_0.5.38_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/898774996"
 
 [tools.flyctl."platforms.macos-arm64"]
-checksum = "sha256:bb5975f9bc9d78bd15c48b04afc39cd65c7135ab0eb1de13ddf413a114f03a5c"
+checksum = "sha256:52f08b87e008aba3f8fc2a7ee5487d0f0b76d21e1bc23ce6b2b7528c2ff9ded0"
 checksum_source = "mise-versions"
-url = "https://github.com/superfly/flyctl/releases/download/v0.5.36/flyctl_0.5.36_macOS_arm64.tar.gz"
-url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/892030640"
+url = "https://github.com/superfly/flyctl/releases/download/v0.5.38/flyctl_0.5.38_macOS_arm64.tar.gz"
+url_api = "https://api.github.com/repos/superfly/flyctl/releases/assets/898775001"
 
 [[tools.gh]]
 version = "2.108.0"
@@ -770,33 +769,32 @@ url = "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/
 url_api = "https://api.github.com/repos/kubernetes-sigs/kustomize/releases/assets/621661327"
 
 [[tools.linkerd]]
-version = "edge-26.12.3"
+version = "edge-26.12.4"
 backend = "aqua:linkerd/linkerd2"
-specifiers = ["edge-26.12.3"]
+specifiers = ["edge-26.12.4"]
 
 [tools.linkerd."platforms.linux-arm64"]
-checksum = "sha256:0510f9820cab8b2ecad33f7ff1863751a5cb86662c85982ce531ddb1f1d64eaa"
+checksum = "sha256:92a4d6d7f41e2022103cc99008c60f6cc0c30feb5259a0411b462ababa2f6705"
 checksum_source = "mise-versions"
-url = "https://github.com/linkerd/linkerd2/releases/download/edge-26.12.3/linkerd2-cli-edge-26.12.3-linux-arm64"
-url_api = "https://api.github.com/repos/linkerd/linkerd2/releases/assets/867718561"
+url = "https://github.com/linkerd/linkerd2/releases/download/edge-26.12.4/linkerd2-cli-edge-26.12.4-linux-arm64"
+url_api = "https://api.github.com/repos/linkerd/linkerd2/releases/assets/897230239"
 
 [tools.linkerd."platforms.linux-x64"]
-checksum = "sha256:0a391e35f71e55a0138334c95465a90ee7aa9ae3afa694d86ca7819030d8f7e1"
-checksum_source = "mise-versions"
-url = "https://github.com/linkerd/linkerd2/releases/download/edge-26.12.3/linkerd2-cli-edge-26.12.3-linux-amd64"
-url_api = "https://api.github.com/repos/linkerd/linkerd2/releases/assets/867718564"
+checksum = "sha256:24a89a45fee2e5fd043e2c1fb4c4f0f5b82641452227035da71697aceac0ff1c"
+url = "https://github.com/linkerd/linkerd2/releases/download/edge-26.12.4/linkerd2-cli-edge-26.12.4-linux-amd64"
+url_api = "https://api.github.com/repos/linkerd/linkerd2/releases/assets/897230178"
 
 [tools.linkerd."platforms.macos-arm64"]
-checksum = "sha256:1f9caa264df08f676d54a53bed623ac4e51949381fa02ac4675ea25e5c607f01"
+checksum = "sha256:ce246b697901dfd3df54e9c333925ee151c88958c3953112a57a19b6c57961cc"
 checksum_source = "mise-versions"
-url = "https://github.com/linkerd/linkerd2/releases/download/edge-26.12.3/linkerd2-cli-edge-26.12.3-darwin-arm64"
-url_api = "https://api.github.com/repos/linkerd/linkerd2/releases/assets/867718558"
+url = "https://github.com/linkerd/linkerd2/releases/download/edge-26.12.4/linkerd2-cli-edge-26.12.4-darwin-arm64"
+url_api = "https://api.github.com/repos/linkerd/linkerd2/releases/assets/897230198"
 
 [[tools.markdownlint-cli2]]
-version = "0.24.2"
-aube = { path = ".mise/locks/markdownlint-cli2/0.24.2", digest = "sha256:ded1c9e747714b68e8dcccac41c86eb0de5f896d5ac17114acd5e9328364fe8d" }
+version = "0.25.0"
+aube = { path = ".mise/locks/markdownlint-cli2/0.25.0", digest = "sha256:5361336908a187a331ce3da0d66fe3172248cc148b0f3ae9427fadecf4838f21" }
 backend = "npm:markdownlint-cli2"
-specifiers = ["0.24.2"]
+specifiers = ["0.25.0"]
 
 [[tools.minikube]]
 version = "1.39.0"
@@ -882,10 +880,10 @@ checksum = "sha256:61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6
 url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-arm64.tar.gz"
 
 [[tools."npm:typescript"]]
-version = "7.0.2"
-aube = { path = ".mise/locks/npm-typescript/7.0.2", digest = "sha256:3d06b3b23564c68cdad7815c356edb1506fab1c42bfb8c54234134fd9650ec17" }
+version = "7.1.2"
+aube = { path = ".mise/locks/npm-typescript/7.1.2", digest = "sha256:0b55d5da4fc13e60abde9157379855fd7f019bc1e00b5efe783bbf1bd64dd964" }
 backend = "npm:typescript"
-specifiers = ["7.0.2"]
+specifiers = ["7.1.2"]
 
 [[tools."npm:typescript-language-server"]]
 version = "6.1.0"
@@ -897,29 +895,29 @@ specifiers = ["6.1.0"]
 repository = "github.com/typescript-language-server/typescript-language-server"
 
 [[tools.opencode]]
-version = "2.6.1"
+version = "2.6.4"
 backend = "github:anomalyco/opencode"
-specifiers = ["2.6.1"]
+specifiers = ["2.6.4"]
 
 [tools.opencode.options]
 version_prefix = "v"
 
 [tools.opencode."platforms.linux-arm64"]
-checksum = "sha256:cbd33246b6e4766fc9f0fc6eae5617fbe9dc926aac841d6e6c1090ad4f8925b1"
-url = "https://github.com/anomalyco/opencode/releases/download/v2.6.1/opencode-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/opencode/releases/assets/895849015"
+checksum = "sha256:14416c34a8b777a9f4f1631eb17b6c4d075c0c7b9a715d45eb7782217437af19"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/opencode/releases/assets/900785486"
 provenance = "github-attestations"
 
 [tools.opencode."platforms.linux-x64"]
-checksum = "sha256:90802c57ae6c1aab322744314812c9ca4c9aee5ea994d3f79d55d48036e5ea02"
-url = "https://github.com/anomalyco/opencode/releases/download/v2.6.1/opencode-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/opencode/releases/assets/895849416"
+checksum = "sha256:df2551f1e95cb7f2a2582643303693faf09d0cda16689d5f9f7b1ff380bdd170"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/opencode/releases/assets/900785811"
 provenance = "github-attestations"
 
 [tools.opencode."platforms.macos-arm64"]
-checksum = "sha256:9e7a7088b10584442031523d6881a105f9b8cf290ff2dab3bb1f28ee1876c7b9"
-url = "https://github.com/anomalyco/opencode/releases/download/v2.6.1/opencode-darwin-arm64.zip"
-url_api = "https://api.github.com/repos/anomalyco/opencode/releases/assets/895847688"
+checksum = "sha256:48cf893a28a3df18c03a541a2174dfe35fd0cdb316ceb841544500bcfaafc197"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-darwin-arm64.zip"
+url_api = "https://api.github.com/repos/anomalyco/opencode/releases/assets/900783697"
 provenance = "github-attestations"
 
 [[tools.overmind]]
@@ -1153,26 +1151,26 @@ url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/862406536"
 provenance = "github-attestations"
 
 [[tools.uv]]
-version = "0.13.17"
+version = "0.14.0"
 backend = "aqua:astral-sh/uv"
-specifiers = ["0.13.17"]
+specifiers = ["0.14.0"]
 
 [tools.uv."platforms.linux-arm64"]
-checksum = "sha256:2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.17/uv-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/892583295"
+checksum = "sha256:8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
+url = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/898257719"
 provenance = "github-attestations"
 
 [tools.uv."platforms.linux-x64"]
-checksum = "sha256:aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.17/uv-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/892583713"
+checksum = "sha256:5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+url = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/898258101"
 provenance = "github-attestations"
 
 [tools.uv."platforms.macos-arm64"]
-checksum = "sha256:12d7e5283a4107716389940d8b7b9eff3e5e8152edf3cf51b26d3a7b6736b4ab"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.17/uv-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/892583241"
+checksum = "sha256:9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
+url = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/898257654"
 provenance = "github-attestations"
 
 [[tools.yarn]]

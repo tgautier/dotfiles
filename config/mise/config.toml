@@ -31,7 +31,7 @@ chezmoi = "2.75.0"
 cmake = "4.5.1"
 codex = "0.178.0"
 deno = "2.9.9"
-doctl = "2.18.0"
+doctl = "2.19.0"
 eksctl = "0.234.0"
 # elixir's -otp-N suffix must match erlang's OTP major. Bump these two as a
 # pair, never independently.
@@ -62,9 +62,9 @@ minikube = "1.39.0"
 mkcert = "1.4.4"
 nats-server = "2.15.4"
 node = "26"
-opencode = "2.5.1"
+opencode = "2.6.1"
 overmind = "2.5.1"
-pnpm = "12.29.0"
+pnpm = "12.30.1"
 python = "3.15.3"
 # roborev clients share one daemon and review database in ~/.roborev, and a
 # client that finds a daemon of another version restarts it. Keep this pin and

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026-12-19]
+
+### Changed
+
+- mise pins awscli 2.44.3, codex 0.179.0, flyctl 0.5.38, linkerd edge-26.12.4, markdownlint-cli2 0.25.0, opencode 2.6.4, typescript 7.1.2, and uv 0.14.0, and `config/mise/mise.lock` and the npm lock sidecars under `config/mise/.mise/locks/` follow them (#43).
+
 ## [2026-12-18]
 
 ### Changed

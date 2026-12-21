@@ -773,8 +773,10 @@ class MiseGlobalTests(unittest.TestCase):
 
     def test_a_dangling_companion_config_fails(self) -> None:
         self.config.symlink_to(self.elsewhere)
-        with self.assertRaisesRegex(acceptance.AcceptanceError, "unusable"):
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "unusable") as raised:
             acceptance.verify_mise_global(self.home, {self.config})
+
+        self.assertNotIn(str(self.home), str(raised.exception))
 
     def test_an_unowned_config_fails(self) -> None:
         # What the removed fallback used to leave: a link setup does not own.

@@ -874,7 +874,7 @@ def verify_mise_global(home: Path, owned: set[Path]) -> bool:
         except OSError:
             usable = False
         if not usable:
-            raise AcceptanceError(f"companion global mise config is unusable: {config}")
+            raise AcceptanceError("the companion's global mise config is unusable")
         return True
     if config.exists() or config.is_symlink():
         raise AcceptanceError(

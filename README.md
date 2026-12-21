@@ -76,7 +76,7 @@ Cross-platform dotfiles for macOS and Linux/WSL2 Ubuntu, deployed with [chezmoi]
    bash ~/Workspace/tgautier/dotfiles/bin/bootstrap-ubuntu
    ```
 
-   To clone the private companion as well, pass its SSH remote as the one argument. The script stops before changing anything when the Windows OpenSSH client is missing or the 1Password agent offers no key. It then installs the step 3 packages and the `en_US.UTF-8` locale, installs mise with every pinned tool (`just` and `gh` included), routes GitHub SSH through the Windows client with `just wsl-github-ssh`, clones the companion, and runs `just linux-apt`, `just setup` and `just linux-git`. With the companion present it also runs `just winget-import`. It ends by signing `gh` in through the browser, making zsh the login shell, and switching this checkout's remote to SSH. It is rerunnable. Close the terminal and open a new one afterwards.
+   To clone the private companion as well, pass its SSH remote as the one argument. The script stops before changing anything when the Windows OpenSSH client is missing or the 1Password agent offers no key. It then upgrades the system packages, installs the step 3 packages and the `en_US.UTF-8` locale, installs mise with every pinned tool (`just` and `gh` included), routes GitHub SSH through the Windows client with `just wsl-github-ssh`, clones the companion, and runs `just linux-apt`, `just setup` and `just linux-git`. With the companion present it also runs `just winget-import`. It ends by signing `gh` in through the browser, making zsh the login shell, and switching this checkout's remote to SSH. It is rerunnable. Close the terminal and open a new one afterwards.
 
 3. **Install essential tools:** nothing to do here, because the bootstrap already ran this command.
 

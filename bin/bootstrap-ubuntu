@@ -49,6 +49,8 @@ list=$(bash "$public_dir/tests/run-mise-linux.sh" --apt-packages "$public_dir/RE
 packages=()
 while IFS= read -r package; do packages+=("$package"); done <<<"$list"
 sudo apt-get update
+# A WSL image is a snapshot with no installer to update it.
+if $wsl; then sudo apt-get upgrade -y; fi
 sudo apt-get install -y "${packages[@]}"
 
 # A WSL image has no installer to ask for a locale, and zshenv exports this one.

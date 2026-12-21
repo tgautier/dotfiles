@@ -2082,6 +2082,7 @@ class BootstrapUbuntuTests(unittest.TestCase):
         self.assert_shared_steps()
         self.assertEqual(self.recipes(), ["linux-apt", "setup", "linux-system"])
         self.assertNotIn("Windows browser", completed.stdout)
+        self.assertNotIn("sudo apt-get upgrade -y", self.calls())
         self.assertEqual(
             (self.home / ".ssh/known_hosts").read_text(encoding="utf-8"),
             "github.com ssh-ed25519 FIXTURE\n"
@@ -2105,6 +2106,10 @@ class BootstrapUbuntuTests(unittest.TestCase):
         self.assert_shared_steps()
         self.assertEqual(
             self.recipes(), ["wsl-github-ssh", "linux-apt", "setup", "linux-git"]
+        )
+        self.assertEqual(
+            self.calls("sudo apt-get")[:2],
+            ["sudo apt-get update", "sudo apt-get upgrade -y"],
         )
         self.assertNotIn("just linux-1password", self.calls())
         self.assertFalse((self.home / ".ssh").exists())

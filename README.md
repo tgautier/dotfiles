@@ -316,7 +316,7 @@ Builds a digest-pinned Ubuntu image with just 1.58.0, chezmoi 2.72.0, zsh, and t
 ### Evidence boundaries
 
 - macOS acceptance runs on the host kernel and filesystem. HFS+ is case-insensitive; Linux is not. Both platforms must pass.
-- The Linux container is not WSL2. WSL2 acceptance requires a real Windows host and is deferred until one is available. The container proves the full `just setup` chain on a case-sensitive ext4 filesystem under a real Linux kernel.
+- The Linux container is not WSL2. No recipe automates WSL2 acceptance, which needs a real Windows host: `bin/bootstrap-ubuntu` was run by hand in a new WSL2 Ubuntu 26.04 distribution on 2026-12-21, first without and then with a private companion. The container proves the full `just setup` chain on a case-sensitive ext4 filesystem under a real Linux kernel.
 - External provisioning commands are stubbed. The harness does not install real Homebrew packages, mise runtimes, or Mac apps. It proves the setup orchestration, chezmoi rendering, Git hooks, and companion ownership paths.
 
 ## Configuration files

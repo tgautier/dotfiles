@@ -134,8 +134,13 @@ else
 fi
 
 # gh signs in through the browser; the SSH key already lives in 1Password.
-gh auth status --hostname github.com >/dev/null 2>&1 ||
+# A new WSL distribution has no browser for gh to open, so say where to go.
+if ! gh auth status --hostname github.com >/dev/null 2>&1; then
+    if $wsl; then
+        echo "Open https://github.com/login/device in your Windows browser and enter the code gh shows."
+    fi
     gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web
+fi
 
 zsh_bin="$(command -v zsh)"
 user="$(id -un)"

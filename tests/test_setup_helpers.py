@@ -2081,6 +2081,7 @@ class BootstrapUbuntuTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assert_shared_steps()
         self.assertEqual(self.recipes(), ["linux-apt", "setup", "linux-system"])
+        self.assertNotIn("Windows browser", completed.stdout)
         self.assertEqual(
             (self.home / ".ssh/known_hosts").read_text(encoding="utf-8"),
             "github.com ssh-ed25519 FIXTURE\n"
@@ -2107,6 +2108,10 @@ class BootstrapUbuntuTests(unittest.TestCase):
         )
         self.assertNotIn("just linux-1password", self.calls())
         self.assertFalse((self.home / ".ssh").exists())
+        self.assertIn(
+            "Open https://github.com/login/device in your Windows browser",
+            completed.stdout,
+        )
 
     def test_wsl_clones_the_companion_through_the_windows_client(self) -> None:
         completed = self.bootstrap(self.WSL, self.REMOTE)

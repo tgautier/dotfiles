@@ -660,6 +660,95 @@ class CollectStateTests(unittest.TestCase):
         self.assertNotIn("private-marker", str(raised.exception))
         self.assertIsNone(raised.exception.__cause__)
 
+    def test_a_link_that_vanishes_mid_check_is_withheld_only_with_companion(
+        self,
+    ) -> None:
+        self.missing.symlink_to("elsewhere")
+        vanished = FileNotFoundError(2, "No such file", str(self.missing))
+        with mock.patch.object(acceptance.os, "readlink", side_effect=vanished):
+            with self.assertRaisesRegex(OSError, "private-marker"):
+                acceptance.collect_state({self.missing}, withhold=False)
+            with self.assertRaises(acceptance.AcceptanceError) as raised:
+                acceptance.collect_state({self.missing}, withhold=True)
+
+        self.assertNotIn("private-marker", str(raised.exception))
+
+
+class PrivateTargetTests(unittest.TestCase):
+    """Pin that a failed companion target check never names the target."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.home = root / "home"
+        self.private = root / "private"
+        for directory in (".claude", ".ssh"):
+            (self.home / directory).mkdir(parents=True, mode=0o700)
+        (self.private / "home").mkdir(parents=True)
+        (self.private / "docs").mkdir()
+        (self.private / "docs/chezmoi-private-targets.tsv").write_text(
+            "target\tdisposition\tchezmoi_source\tmode\n"
+            "private-chezmoi\tmigrate\tprivate-source\t0600\n",
+            encoding="utf-8",
+        )
+        (self.private / "docs/chezmoi-dedicated-targets.tsv").write_text(
+            "target\ttarget_shape\taggregate\tplatforms\n"
+            "private-dedicated\tgenerated-file\tinstall\tall\n"
+            "private-skipped\tgenerated-file\tskip\tall\n",
+            encoding="utf-8",
+        )
+        self.chezmoi = self.home / "private-chezmoi"
+        self.dedicated = self.home / "private-dedicated"
+        for path in (
+            self.private / "home/private-source",
+            self.chezmoi,
+            self.dedicated,
+        ):
+            path.write_text("fixture\n", encoding="utf-8")
+            path.chmod(0o600)
+
+    def verify(self) -> set[Path]:
+        # The companion's own live checks need its justfile; only the target
+        # checks that follow them are under test.
+        with mock.patch.object(acceptance, "run"):
+            return acceptance.verify_private_targets(self.private, self.home, {})
+
+    def assert_withheld(self, summary: str) -> None:
+        with self.assertRaises(acceptance.AcceptanceError) as raised:
+            self.verify()
+
+        self.assertEqual(str(raised.exception), f"{summary}; details withheld")
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertTrue(raised.exception.__suppress_context__)
+
+    def test_intact_targets_are_returned(self) -> None:
+        self.assertEqual(self.verify(), {self.chezmoi, self.dedicated})
+
+    def test_a_failed_chezmoi_target_is_withheld(self) -> None:
+        breakages = {
+            "wrong bytes": lambda: self.chezmoi.write_text("x\n", encoding="utf-8"),
+            "wrong mode": lambda: self.chezmoi.chmod(0o644),
+            "missing": self.chezmoi.unlink,
+        }
+        for name, breakage in breakages.items():
+            with self.subTest(name):
+                self.chezmoi.write_text("fixture\n", encoding="utf-8")
+                self.chezmoi.chmod(0o600)
+                self.verify()
+                breakage()
+                self.assert_withheld("a companion chezmoi target failed its check")
+
+    def test_a_missing_dedicated_target_is_withheld(self) -> None:
+        self.dedicated.unlink()
+
+        self.assert_withheld("a companion dedicated target failed its check")
+
+    def test_a_present_skipped_dedicated_target_is_withheld(self) -> None:
+        (self.home / "private-skipped").write_text("fixture\n", encoding="utf-8")
+
+        self.assert_withheld("a companion dedicated target failed its check")
+
 
 class MiseGlobalTests(unittest.TestCase):
     """Pin the global mise config setup may leave: the companion's, or none."""
@@ -684,8 +773,10 @@ class MiseGlobalTests(unittest.TestCase):
 
     def test_a_dangling_companion_config_fails(self) -> None:
         self.config.symlink_to(self.elsewhere)
-        with self.assertRaisesRegex(acceptance.AcceptanceError, "unusable"):
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "unusable") as raised:
             acceptance.verify_mise_global(self.home, {self.config})
+
+        self.assertNotIn(str(self.home), str(raised.exception))
 
     def test_an_unowned_config_fails(self) -> None:
         # What the removed fallback used to leave: a link setup does not own.

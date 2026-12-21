@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -16,7 +17,7 @@ import sys
 import tarfile
 import tempfile
 import textwrap
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -337,17 +338,24 @@ def target_state(path: Path) -> TargetState:
     return TargetState(kind, mode, metadata.st_ino, metadata.st_mtime_ns, value)
 
 
+@contextlib.contextmanager
+def withhold_details(summary: str) -> Generator[None]:
+    """Replace a failure that may name a companion path with a generic one."""
+
+    try:
+        yield
+    except AcceptanceError, OSError:
+        # An OSError names its file too, and main() prints either one.
+        raise AcceptanceError(f"{summary}; details withheld") from None
+
+
 def collect_state(targets: set[Path], *, withhold: bool) -> dict[Path, TargetState]:
     """Capture every target; with the companion, keep its paths out of errors."""
 
-    try:
+    if not withhold:
         return {target: target_state(target) for target in targets}
-    except AcceptanceError:
-        if not withhold:
-            raise
-        raise AcceptanceError(
-            "a managed target could not be inspected after setup; details withheld"
-        ) from None
+    with withhold_details("a managed target could not be inspected after setup"):
+        return {target: target_state(target) for target in targets}
 
 
 def assert_regular_target(target: Path, source: Path, mode: int) -> None:
@@ -406,11 +414,12 @@ def verify_private_targets(
         if row["disposition"] != "migrate":
             continue
         target = home / row["target"]
-        assert_regular_target(
-            target,
-            private / "home" / row["chezmoi_source"],
-            int(row["mode"], 8),
-        )
+        with withhold_details("a companion chezmoi target failed its check"):
+            assert_regular_target(
+                target,
+                private / "home" / row["chezmoi_source"],
+                int(row["mode"], 8),
+            )
         targets.add(target)
 
     for directory in (home / ".claude", home / ".ssh"):
@@ -420,11 +429,9 @@ def verify_private_targets(
                 f"private managed directory {directory} has mode {mode:04o}, expected 0700"
             )
 
-    targets.update(
-        verify_dedicated_targets(
-            read_manifest(private / "docs/chezmoi-dedicated-targets.tsv"), home
-        )
-    )
+    dedicated_rows = read_manifest(private / "docs/chezmoi-dedicated-targets.tsv")
+    with withhold_details("a companion dedicated target failed its check"):
+        targets.update(verify_dedicated_targets(dedicated_rows, home))
     return targets
 
 
@@ -867,7 +874,7 @@ def verify_mise_global(home: Path, owned: set[Path]) -> bool:
         except OSError:
             usable = False
         if not usable:
-            raise AcceptanceError(f"companion global mise config is unusable: {config}")
+            raise AcceptanceError("the companion's global mise config is unusable")
         return True
     if config.exists() or config.is_symlink():
         raise AcceptanceError(

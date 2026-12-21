@@ -59,25 +59,24 @@ Cross-platform dotfiles for macOS and Linux/WSL2 Ubuntu, deployed with [chezmoi]
    wsl --install -d Ubuntu
    ```
 
-2. **Install 1Password for Windows** and enable the SSH agent:
-   Settings > Developer > SSH Agent. This provides `op-ssh-sign-wsl`
-   which the dotfiles use for git commit signing inside WSL.
+2. **Install 1Password for Windows**, sign in, and enable the SSH agent under Settings > Developer > Use the SSH Agent. The agent serves the Windows `ssh.exe`, and the app provides `op-ssh-sign-wsl`, which the dotfiles use for Git commit signing inside WSL.
 
 #### WSL side
 
-1. **Update system packages:**
+1. **Clone this repo** over HTTPS (no SSH keys yet on a clean machine):
 
    ```sh
-   sudo apt update && sudo apt upgrade -y
+   mkdir -p ~/Workspace/tgautier
+   git clone https://github.com/tgautier/dotfiles.git ~/Workspace/tgautier/dotfiles
    ```
 
-2. **Configure locales:**
+2. **Run the bootstrap** from a terminal:
 
    ```sh
-   sudo apt install -y locales
-   sudo locale-gen en_US.UTF-8
-   sudo update-locale LANG=en_US.UTF-8
+   bash ~/Workspace/tgautier/dotfiles/bin/bootstrap-ubuntu
    ```
+
+   To clone the private companion as well, pass its SSH remote as the one argument. The script stops before changing anything when the Windows OpenSSH client is missing or the 1Password agent offers no key. It then installs the step 3 packages and the `en_US.UTF-8` locale, installs mise with every pinned tool (`just` and `gh` included), routes GitHub SSH through the Windows client with `just wsl-github-ssh`, clones the companion, and runs `just linux-apt`, `just setup` and `just linux-git`. With the companion present it also runs `just winget-import`. It ends by signing `gh` in through the browser, making zsh the login shell, and switching this checkout's remote to SSH. It is rerunnable. Close the terminal and open a new one afterwards.
 
 3. **Install essential tools:**
 
@@ -89,85 +88,29 @@ Cross-platform dotfiles for macOS and Linux/WSL2 Ubuntu, deployed with [chezmoi]
 
    On a machine that is already set up, `just linux-apt-base` installs this list, and `just update` installs any package added to it later. `just setup` runs without sudo, so it only warns when a package from this list is missing.
 
-   This list holds only what this repository's own recipes, hooks and tests need. `build-essential` is there because it brings `libatomic.so.1`, which the prebuilt node download needs, and `gnupg` because `just linux-1password` imports 1Password's signing keys with `gpg`. Every other apt package a machine needs, such as the `-dev` libraries a source-built runtime needs, goes in the private companion's apt lists, which `just linux-apt` installs before `just setup` in step 6.
+   This list holds only what this repository's own recipes, hooks and tests need. `build-essential` is there because it brings `libatomic.so.1`, which the prebuilt node download needs, and `gnupg` because `just linux-1password` imports 1Password's signing keys with `gpg`. Every other apt package a machine needs, such as the `-dev` libraries a source-built runtime needs, goes in the private companion's apt lists, which `just linux-apt` installs before `just setup`.
 
-4. **Install mise:**
-
-   ```sh
-   curl -fsSL https://mise.run | sh
-   ```
-
-5. **Clone this repo** (HTTPS — no SSH keys yet on a clean machine):
+4. **Keep everything current** (later, for maintenance):
 
    ```sh
-   mkdir -p ~/Workspace/tgautier
-   git clone https://github.com/tgautier/dotfiles.git ~/Workspace/tgautier/dotfiles
-   # Optional: clone the private companion repo alongside it. If absent,
-   # setup deploys the public source only.
+   just update
    ```
 
-6. **Install the private apt packages, then run setup**, through a `just` that mise fetches for these commands:
+   A new shell finds `just` only through the private companion's mise config. Without the companion, use the launcher described in [Applying config changes](#applying-config-changes).
 
-   ```sh
-   cd ~/Workspace/tgautier/dotfiles
-   ~/.local/bin/mise exec just -- just linux-apt
-   ~/.local/bin/mise exec just -- just setup
-   ```
+#### What the WSL steps change
 
-   `linux-apt` installs the private companion's shared apt list and skips its native-only list (desktop and GUI build libraries) on WSL. It runs first because setup builds the companion's runtimes, and some of them compile against libraries from that list. Without the companion it has nothing to install and says so.
+On WSL, `zshenv` sets `GIT_SSH_COMMAND` to the Windows `ssh.exe`, which reads the Windows `%USERPROFILE%\.ssh` files and never `~/.ssh` in WSL. `just wsl-github-ssh` gives that client GitHub's port-443 endpoint, for networks that block or flag outbound SSH on port 22. It writes a `Host github.com` block that routes to `ssh.github.com` on port 443 when the Windows config does not exist. It manages only a config it wrote: any other Windows config, even one holding that block, stops the recipe unchanged, because settings beside the block can bypass the pinned keys; move it aside and rerun. The block also sets the Windows profile's `known_hosts` and strict host-key checking, which win over the system-wide config because ssh reads the user config first. It then checks that `ssh.exe` routes `git@github.com`, the target git connects to, there with strict host-key checking and no host-key alias, and pins GitHub's SSH host keys for `[ssh.github.com]:443` in the Windows `known_hosts`, taken from GitHub's published list at `https://api.github.com/meta` and parsed with `ssh-keygen` before anything is written, so the first connection never trusts an unknown key. It ends by checking that GitHub authenticates a real connection, which the 1Password app may ask you to approve. A rerun changes nothing.
 
-   `just setup` installs this repository's tools through mise, verified
-   against `config/mise/mise.lock`, deploys the selected sources, installs
-   the private companion's runtimes and CLI tools where it is present,
-   and enables git hooks and tools.
-   It is idempotent — re-run it anytime.
+`just winget-import` imports `windows/winget.json` from the private companion checkout through WinGet on the Windows host, and stops with the path it expected when that checkout is absent. It skips packages that are already installed and never upgrades them. In the 1Password desktop app, enable Settings > Developer > Integrate with 1Password CLI so the app approves CLI requests. Open a new shell, then check the setup with `op whoami` or `op vault list`.
 
-   The later steps run `just` from a new shell, which finds it only through the private companion's mise config. Step 9 needs the companion itself. Without it, skip step 9 and run `just linux-git` and `just update` through the launcher described in [Applying config changes](#applying-config-changes).
+`op` is the `~/.bin/wsl/op` wrapper, which `zshenv` puts on `PATH` only on WSL. It runs the WinGet copy of `op.exe` from `%LOCALAPPDATA%\Microsoft\WinGet\Packages`, so scripts never name the package directory. Two Windows interop details matter in scripts. First, `op.exe` reads a redirected stdin as a JSON item template, so `op item create ... </dev/null` fails with `invalid JSON in piped input`; pipe a template instead. Second, its output can use CRLF line endings, so strip `\r` (for example with `tr -d '\r'`) before writing values to files.
 
-7. **Change shell to zsh:**
-
-   ```sh
-   chsh -s $(which zsh)
-   ```
-
-   Log out and log back in for the shell change to take effect.
-
-8. **Switch git remote to SSH** (1Password SSH agent was set up on the Windows side):
-
-   ```sh
-   just wsl-github-ssh
-   git -C ~/Workspace/tgautier/dotfiles remote set-url origin git@github.com:tgautier/dotfiles.git
-   ```
-
-   On WSL, `zshenv` sets `GIT_SSH_COMMAND` to the Windows `ssh.exe`, which reads the Windows `%USERPROFILE%\.ssh` files and never `~/.ssh` in WSL. `just wsl-github-ssh` gives that client GitHub's port-443 endpoint, for networks that block or flag outbound SSH on port 22. It writes a `Host github.com` block that routes to `ssh.github.com` on port 443 when the Windows config does not exist. It manages only a config it wrote: any other Windows config, even one holding that block, stops the recipe unchanged, because settings beside the block can bypass the pinned keys; move it aside and rerun. The block also sets the Windows profile's `known_hosts` and strict host-key checking, which win over the system-wide config because ssh reads the user config first. It then checks that `ssh.exe` routes `git@github.com`, the target git connects to, there with strict host-key checking and no host-key alias, and pins GitHub's SSH host keys for `[ssh.github.com]:443` in the Windows `known_hosts`, taken from GitHub's published list at `https://api.github.com/meta` and parsed with `ssh-keygen` before anything is written, so the first connection never trusts an unknown key. It ends by checking that GitHub authenticates a real connection, which the 1Password app may ask you to approve. A rerun changes nothing.
-
-9. **Install the 1Password CLI on Windows** and reach it from WSL as `op`:
-
-   ```sh
-   just winget-import
-   ```
-
-   The recipe imports `windows/winget.json` from the private companion checkout through WinGet on the Windows host, and stops with the path it expected when that checkout is absent. It skips packages that are already installed and never upgrades them. In the 1Password desktop app, enable Settings > Developer > Integrate with 1Password CLI so the app approves CLI requests. Open a new shell, then check the setup with `op whoami` or `op vault list`.
-
-   `op` is the `~/.bin/wsl/op` wrapper, which `zshenv` puts on `PATH` only on WSL. It runs the WinGet copy of `op.exe` from `%LOCALAPPDATA%\Microsoft\WinGet\Packages`, so scripts never name the package directory. Two Windows interop details matter in scripts. First, `op.exe` reads a redirected stdin as a JSON item template, so `op item create ... </dev/null` fails with `invalid JSON in piped input`; pipe a template instead. Second, its output can use CRLF line endings, so strip `\r` (for example with `tr -d '\r'`) before writing values to files.
-
-10. **Install Git:**
-
-    ```sh
-    just linux-git
-    ```
-
-    `linux-git` replaces Ubuntu's Git with the Git maintainers' PPA build, because Ubuntu's can lack the config-based hooks the private companion's review gate registers. It ends by firing such a hook in a scratch repository and fails if the hook does not run. To roll back, run `sudo add-apt-repository --remove ppa:git-core/ppa`, then reinstall Ubuntu's version with `sudo apt-get install --allow-downgrades git=<version> git-man=<version>`, taking the Ubuntu version from the version table that `apt-cache policy git` prints.
-
-11. **Keep everything current** (later, for maintenance):
-
-    ```sh
-    just update
-    ```
+`linux-git` replaces Ubuntu's Git with the Git maintainers' PPA build, because Ubuntu's can lack the config-based hooks the private companion's review gate registers. It ends by firing such a hook in a scratch repository and fails if the hook does not run. To roll back, run `sudo add-apt-repository --remove ppa:git-core/ppa`, then reinstall Ubuntu's version with `sudo apt-get install --allow-downgrades git=<version> git-man=<version>`, taking the Ubuntu version from the version table that `apt-cache policy git` prints.
 
 ### Native Ubuntu
 
-Clone this repo over HTTPS as in WSL side step 5, then run from a terminal:
+Clone this repo over HTTPS as in WSL side step 1, then run from a terminal:
 
 ```sh
 bash ~/Workspace/tgautier/dotfiles/bin/bootstrap-ubuntu
@@ -303,7 +246,7 @@ Chezmoi does not install the other scripts in `bin/`. Recipes, or the bootstrap 
 | Script               | Run by                                                                                | Description                                                        |
 | -------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `bootstrap-macos`    | its path, before `just` exists ([macOS](#macos-clean-machine))                        | Bring a bare Mac to the point where `just setup` runs              |
-| `bootstrap-ubuntu`   | its path, before `just` exists ([Native Ubuntu](#native-ubuntu))                      | Bring a bare Ubuntu machine to the point where `just setup` runs   |
+| `bootstrap-ubuntu`   | its path, before `just` exists ([WSL](#wsl-side), [native](#native-ubuntu))           | Set up a bare Ubuntu machine, native or under WSL                  |
 | `chezmoi-cutover`    | `just link`, `just chezmoi-status`, `just chezmoi-diff`, `just chezmoi-apply-dry-run` | Inspect and deploy the public and optional private dotfile sources |
 | `repo-backup`        | `just repo-backup`                                                                    | Back up this repository's Git data and GitHub tracker              |
 | `wsl-github-ssh`     | `just wsl-github-ssh`                                                                 | Route WSL git's GitHub SSH over port 443 with pinned host keys     |

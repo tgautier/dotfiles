@@ -59,11 +59,11 @@ Cross-platform dotfiles for macOS and Linux/WSL2 Ubuntu, deployed with [chezmoi]
    wsl --install -d Ubuntu
    ```
 
-2. **Install 1Password for Windows**, sign in, and enable the SSH agent under Settings > Developer > Use the SSH Agent. The agent serves the Windows `ssh.exe`, and the app provides `op-ssh-sign-wsl`, which the dotfiles use for Git commit signing inside WSL.
+2. **Install 1Password for Windows**, sign in, and enable the SSH agent under Settings > Developer > Use the SSH Agent. The agent serves the Windows `ssh.exe`, and the app provides `op-ssh-sign-wsl`, which the dotfiles use for Git commit signing inside WSL. The agent must offer an SSH key whose public half is [registered with GitHub](https://github.com/settings/keys): the bootstrap authenticates to GitHub with it, with or without the private companion.
 
 #### WSL side
 
-1. **Clone this repo** over HTTPS (no SSH keys yet on a clean machine):
+1. **Clone this repo** over HTTPS, because SSH is not set up yet. If `git --version` fails, run `sudo apt update && sudo apt install -y git` first:
 
    ```sh
    mkdir -p ~/Workspace/tgautier

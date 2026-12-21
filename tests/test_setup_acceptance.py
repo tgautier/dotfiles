@@ -660,6 +660,19 @@ class CollectStateTests(unittest.TestCase):
         self.assertNotIn("private-marker", str(raised.exception))
         self.assertIsNone(raised.exception.__cause__)
 
+    def test_a_link_that_vanishes_mid_check_is_withheld_only_with_companion(
+        self,
+    ) -> None:
+        self.missing.symlink_to("elsewhere")
+        vanished = FileNotFoundError(2, "No such file", str(self.missing))
+        with mock.patch.object(acceptance.os, "readlink", side_effect=vanished):
+            with self.assertRaisesRegex(OSError, "private-marker"):
+                acceptance.collect_state({self.missing}, withhold=False)
+            with self.assertRaises(acceptance.AcceptanceError) as raised:
+                acceptance.collect_state({self.missing}, withhold=True)
+
+        self.assertNotIn("private-marker", str(raised.exception))
+
 
 class PrivateTargetTests(unittest.TestCase):
     """Pin that a failed companion target check never names the target."""

@@ -344,7 +344,8 @@ def withhold_details(summary: str) -> Generator[None]:
 
     try:
         yield
-    except AcceptanceError:
+    except AcceptanceError, OSError:
+        # An OSError names its file too, and main() prints either one.
         raise AcceptanceError(f"{summary}; details withheld") from None
 
 

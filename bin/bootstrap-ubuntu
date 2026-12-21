@@ -55,8 +55,9 @@ sudo apt-get install -y "${packages[@]}"
 
 # A WSL image has no installer to ask for a locale, and zshenv exports this one.
 # Set the default even when the locale exists: a run may have stopped in between.
+# openssh-client is for the ssh-keygen that `just wsl-github-ssh` checks keys with.
 if $wsl; then
-    sudo apt-get install -y locales
+    sudo apt-get install -y locales openssh-client
     locale -a | grep -ixE 'en_US\.utf-?8' >/dev/null || sudo locale-gen en_US.UTF-8
     sudo update-locale LANG=en_US.UTF-8
 fi

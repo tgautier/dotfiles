@@ -2146,7 +2146,7 @@ class BootstrapUbuntuTests(unittest.TestCase):
         completed = self.bootstrap(self.WSL, FAKE_LOCALES="C.utf8 POSIX")
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertIn("sudo apt-get install -y locales", self.calls())
+        self.assertIn("sudo apt-get install -y locales openssh-client", self.calls())
         self.assertIn("sudo locale-gen en_US.UTF-8", self.calls())
         self.assertIn("sudo update-locale LANG=en_US.UTF-8", self.calls())
 

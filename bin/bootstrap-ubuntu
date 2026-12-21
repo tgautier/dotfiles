@@ -52,9 +52,10 @@ sudo apt-get update
 sudo apt-get install -y "${packages[@]}"
 
 # A WSL image has no installer to ask for a locale, and zshenv exports this one.
-if $wsl && ! locale -a | grep -ixE 'en_US\.utf-?8' >/dev/null; then
+# Set the default even when the locale exists: a run may have stopped in between.
+if $wsl; then
     sudo apt-get install -y locales
-    sudo locale-gen en_US.UTF-8
+    locale -a | grep -ixE 'en_US\.utf-?8' >/dev/null || sudo locale-gen en_US.UTF-8
     sudo update-locale LANG=en_US.UTF-8
 fi
 

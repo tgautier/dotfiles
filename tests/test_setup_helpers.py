@@ -2130,9 +2130,14 @@ class BootstrapUbuntuTests(unittest.TestCase):
         )
 
     def test_wsl_generates_the_locale_only_when_it_is_missing(self) -> None:
-        self.bootstrap(self.WSL)
-        self.assertEqual(self.calls("sudo locale-gen"), [])
+        completed = self.bootstrap(self.WSL)
 
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls("sudo locale-gen"), [])
+        # The locale can exist without being the default.
+        self.assertIn("sudo update-locale LANG=en_US.UTF-8", self.calls())
+
+        self.log.unlink()
         completed = self.bootstrap(self.WSL, FAKE_LOCALES="C.utf8 POSIX")
 
         self.assertEqual(completed.returncode, 0, completed.stderr)

@@ -78,7 +78,7 @@ Cross-platform dotfiles for macOS and Linux/WSL2 Ubuntu, deployed with [chezmoi]
 
    To clone the private companion as well, pass its SSH remote as the one argument. The script stops before changing anything when the Windows OpenSSH client is missing or the 1Password agent offers no key. It then installs the step 3 packages and the `en_US.UTF-8` locale, installs mise with every pinned tool (`just` and `gh` included), routes GitHub SSH through the Windows client with `just wsl-github-ssh`, clones the companion, and runs `just linux-apt`, `just setup` and `just linux-git`. With the companion present it also runs `just winget-import`. It ends by signing `gh` in through the browser, making zsh the login shell, and switching this checkout's remote to SSH. It is rerunnable. Close the terminal and open a new one afterwards.
 
-3. **Install essential tools:**
+3. **Install essential tools:** nothing to do here, because the bootstrap already ran this command.
 
    ```sh
    sudo apt install -y coreutils zsh git curl build-essential gnupg tmux
@@ -93,7 +93,7 @@ Cross-platform dotfiles for macOS and Linux/WSL2 Ubuntu, deployed with [chezmoi]
 4. **Keep everything current** (later, for maintenance):
 
    ```sh
-   just update
+   cd ~/Workspace/tgautier/dotfiles && just update
    ```
 
    A new shell finds `just` only through the private companion's mise config. Without the companion, use the launcher described in [Applying config changes](#applying-config-changes).

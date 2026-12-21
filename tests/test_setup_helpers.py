@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1925,6 +1927,246 @@ class NativeTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("must be install or update", completed.stderr)
         self.assertEqual(self.calls_made(), [])
+
+
+class BootstrapUbuntuTests(unittest.TestCase):
+    """Run bin/bootstrap-ubuntu on both platforms with every outside command stubbed."""
+
+    NATIVE = "Linux version 7.0.0-generic\n"
+    WSL = "Linux version 6.6.0-microsoft-standard-WSL2\n"
+    ORIGIN = "https://github.com/example/dotfiles.git"
+    REMOTE = "git@example.invalid:example/companion.git"
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.home = root / "home"
+        self.private = root / "private"
+        self.log = root / "calls.log"
+        self.proc_version = root / "proc-version"
+        self.windows_ssh = root / "windows-ssh"
+        fake_bin = root / "bin"
+        mise_bin = self.home / ".local/bin"
+        for directory in (fake_bin, mise_bin, self.windows_ssh):
+            directory.mkdir(parents=True)
+        real_grep = shutil.which("grep")
+        if real_grep is None:
+            raise RuntimeError("grep not found on PATH")
+
+        logged = '#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$CALL_LOG"\n'
+        stubs = {
+            fake_bin / "uname": '#!/bin/sh\nprintf "%s\\n" "$FAKE_UNAME"\n',
+            fake_bin / "grep": (
+                "#!/usr/bin/env bash\n"
+                "args=()\n"
+                'for arg in "$@"; do\n'
+                "    [[ $arg == /proc/version ]] && arg=$FAKE_PROC_VERSION\n"
+                '    args+=("$arg")\n'
+                "done\n"
+                'exec "$REAL_GREP" "${args[@]}"\n'
+            ),
+            fake_bin / "sudo": logged,
+            fake_bin / "apt-get": logged,
+            fake_bin / "just": ('#!/bin/sh\nprintf "just %s\\n" "$3" >> "$CALL_LOG"\n'),
+            # Only `clone` reaches the network, so record what would carry it.
+            fake_bin / "git": (
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                '    *"remote get-url origin") printf "%s\\n" "$FAKE_ORIGIN" ;;\n'
+                '    clone*) mkdir -p "$3"\n'
+                '        printf "git clone %s via %s\\n" "$2" \\\n'
+                '            "${GIT_SSH_COMMAND:-agent $SSH_AUTH_SOCK}" >> "$CALL_LOG" ;;\n'
+                '    *) printf "git %s\\n" "$*" >> "$CALL_LOG" ;;\n'
+                "esac\n"
+            ),
+            # Signed out until `gh auth login`, the only call that succeeds.
+            fake_bin / "gh": logged + '[ "$2" = login ]\n',
+            fake_bin / "curl": (
+                '#!/bin/sh\nprintf \'{"ssh_keys": ["ssh-ed25519 FIXTURE"]}\\n\'\n'
+            ),
+            fake_bin / "ssh-keygen": "#!/bin/sh\nexit 1\n",
+            fake_bin / "locale": '#!/bin/sh\nprintf "%s\\n" $FAKE_LOCALES\n',
+            fake_bin / "id": '#!/bin/sh\nprintf "fixture-user\\n"\n',
+            fake_bin / "zsh": "#!/bin/sh\nexit 0\n",
+            fake_bin / "getent": (
+                '#!/bin/sh\nprintf "fixture-user:x:1000:1000::/home:/bin/sh\\n"\n'
+            ),
+            mise_bin / "mise": logged + '[ "$1" != env ] || printf ":\\n"\n',
+            self.windows_ssh / "ssh.exe": logged,
+            self.windows_ssh / "ssh-add.exe": '#!/bin/sh\nexit "$FAKE_AGENT_STATUS"\n',
+        }
+        for path, body in stubs.items():
+            path.write_text(body, encoding="utf-8")
+            path.chmod(0o755)
+        agent = self.home / ".1password/agent.sock"
+        agent.parent.mkdir()
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(agent))
+        self.agent = agent
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("GIT_", "SSH_")) and key not in {"BASH_ENV", "ENV"}
+        }
+        self.environment.update(
+            {
+                "HOME": str(self.home),
+                "PATH": f"{fake_bin}{os.pathsep}{self.environment['PATH']}",
+                "DOTFILES_PRIVATE_DIR": str(self.private),
+                "BOOTSTRAP_WINDOWS_SSH_DIR": str(self.windows_ssh),
+                "REAL_GREP": real_grep,
+                "CALL_LOG": str(self.log),
+                "FAKE_PROC_VERSION": str(self.proc_version),
+                "FAKE_UNAME": "Linux",
+                "FAKE_ORIGIN": self.ORIGIN,
+                "FAKE_LOCALES": "C.utf8 en_US.utf8",
+                "FAKE_AGENT_STATUS": "0",
+            }
+        )
+
+    def bootstrap(
+        self, kernel: str, *arguments: str, **environment: str
+    ) -> subprocess.CompletedProcess[str]:
+        self.proc_version.write_text(kernel, encoding="utf-8")
+        # The script refuses to run without a terminal on stdin.
+        controller, terminal = pty.openpty()
+        try:
+            return subprocess.run(
+                ["bash", str(REPOSITORY / "bin/bootstrap-ubuntu"), *arguments],
+                env=dict(self.environment, **environment),
+                stdin=terminal,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        finally:
+            os.close(controller)
+            os.close(terminal)
+
+    def calls(self, prefix: str = "") -> list[str]:
+        if not self.log.exists():
+            return []
+        lines = self.log.read_text(encoding="utf-8").splitlines()
+        return [line for line in lines if line.startswith(prefix)]
+
+    def recipes(self) -> list[str]:
+        # linux-1password runs only where /opt/1Password is absent, which
+        # depends on the machine running this test.
+        return [
+            call.removeprefix("just ")
+            for call in self.calls("just ")
+            if call != "just linux-1password"
+        ]
+
+    def assert_shared_steps(self) -> None:
+        calls = self.calls()
+        self.assertIn("sudo apt-get update", calls)
+        self.assertTrue(self.calls("sudo apt-get install -y coreutils zsh "), calls)
+        self.assertIn("mise install --locked", calls)
+        self.assertTrue(self.calls("gh auth login "), calls)
+        self.assertTrue(self.calls("sudo chsh -s "), calls)
+        self.assertTrue(
+            [
+                call
+                for call in self.calls("git ")
+                if call.endswith("set-url origin git@github.com:example/dotfiles.git")
+            ],
+            calls,
+        )
+
+    def test_native_runs_the_whole_system_layer(self) -> None:
+        completed = self.bootstrap(self.NATIVE)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assert_shared_steps()
+        self.assertEqual(self.recipes(), ["linux-apt", "setup", "linux-system"])
+        self.assertNotIn("Windows browser", completed.stdout)
+        self.assertNotIn("sudo apt-get upgrade -y", self.calls())
+        self.assertEqual(
+            (self.home / ".ssh/known_hosts").read_text(encoding="utf-8"),
+            "github.com ssh-ed25519 FIXTURE\n"
+            "[ssh.github.com]:443 ssh-ed25519 FIXTURE\n",
+        )
+        self.assertEqual(self.calls("sudo locale-gen"), [])
+
+    def test_native_clones_the_companion_through_the_linux_agent(self) -> None:
+        completed = self.bootstrap(self.NATIVE, self.REMOTE)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.calls("git clone"),
+            [f"git clone {self.REMOTE} via agent {self.agent}"],
+        )
+
+    def test_wsl_without_the_companion_skips_the_native_only_steps(self) -> None:
+        completed = self.bootstrap(self.WSL)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assert_shared_steps()
+        self.assertEqual(
+            self.recipes(), ["wsl-github-ssh", "linux-apt", "setup", "linux-git"]
+        )
+        self.assertEqual(
+            self.calls("sudo apt-get")[:2],
+            ["sudo apt-get update", "sudo apt-get upgrade -y"],
+        )
+        self.assertNotIn("just linux-1password", self.calls())
+        self.assertFalse((self.home / ".ssh").exists())
+        self.assertIn(
+            "Open https://github.com/login/device in your Windows browser",
+            completed.stdout,
+        )
+
+    def test_wsl_clones_the_companion_through_the_windows_client(self) -> None:
+        completed = self.bootstrap(self.WSL, self.REMOTE)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            [c for c in self.calls() if c.startswith(("just ", "git clone"))],
+            [
+                "just wsl-github-ssh",
+                f"git clone {self.REMOTE} via {self.windows_ssh / 'ssh.exe'}",
+                "just linux-apt",
+                "just setup",
+                "just linux-git",
+                "just winget-import",
+            ],
+        )
+
+    def test_wsl_generates_the_locale_only_when_it_is_missing(self) -> None:
+        completed = self.bootstrap(self.WSL)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls("sudo locale-gen"), [])
+        # The locale can exist without being the default.
+        self.assertIn("sudo update-locale LANG=en_US.UTF-8", self.calls())
+
+        self.log.unlink()
+        completed = self.bootstrap(self.WSL, FAKE_LOCALES="C.utf8 POSIX")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("sudo apt-get install -y locales openssh-client", self.calls())
+        self.assertIn("sudo locale-gen en_US.UTF-8", self.calls())
+        self.assertIn("sudo update-locale LANG=en_US.UTF-8", self.calls())
+
+    def test_wsl_stops_before_any_change_when_windows_is_not_ready(self) -> None:
+        completed = self.bootstrap(self.WSL, FAKE_AGENT_STATUS="2")
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("in 1Password for Windows", completed.stderr)
+        self.assertEqual(self.calls(), [])
+
+        (self.windows_ssh / "ssh.exe").unlink()
+        completed = self.bootstrap(self.WSL)
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("Windows OpenSSH Client", completed.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_other_systems_are_refused_before_any_change(self) -> None:
+        completed = self.bootstrap(self.NATIVE, FAKE_UNAME="Darwin")
+
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(self.calls(), [])
 
 
 class ReadmeScriptTablesTests(unittest.TestCase):

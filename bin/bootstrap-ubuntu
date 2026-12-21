@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Bootstrap a clean native Ubuntu machine from this checkout. Rerunnable: each
-# step checks its own state first. Run it from a terminal (sudo, 1Password).
+# Bootstrap a clean Ubuntu machine, native or under WSL, from this checkout.
+# Rerunnable: each step checks its own state first. Run it from a terminal
+# (sudo, 1Password).
 #
 #   bin/bootstrap-ubuntu [PRIVATE_REMOTE]
 #
 # PRIVATE_REMOTE, if given, is cloned over SSH into $DOTFILES_PRIVATE_DIR
 # before `just setup`, which skips an absent private checkout.
+#
+# On WSL, 1Password and the SSH client are the Windows ones, so the script
+# stops before changing anything when they are not ready. For tests,
+# BOOTSTRAP_WINDOWS_SSH_DIR names the directory holding the Windows ssh.exe.
 set -euo pipefail
 
 public_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,16 +26,41 @@ mise_config="$public_dir/config/mise/config.toml"
 
 die() { printf 'bootstrap-ubuntu: %s\n' "$*" >&2; exit 1; }
 
-[[ "$(uname -s)" == Linux ]] && ! grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null ||
-    die "native Linux only"
+[[ "$(uname -s)" == Linux ]] || die "Linux only"
+wsl=false
+if grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then wsl=true; fi
 command -v apt-get >/dev/null 2>&1 || die "needs apt"
 [[ -t 0 ]] || die "run from a terminal"
 
+if $wsl; then
+    windows_ssh="${BOOTSTRAP_WINDOWS_SSH_DIR:-/mnt/c/Windows/System32/OpenSSH}"
+    [[ -x "$windows_ssh/ssh.exe" && -x "$windows_ssh/ssh-add.exe" ]] ||
+        die "no OpenSSH client in $windows_ssh; install the Windows OpenSSH Client feature, then rerun"
+    # ssh-add exits 0 only when the agent answers and holds a key.
+    "$windows_ssh/ssh-add.exe" -l </dev/null >/dev/null 2>&1 ||
+        die "the Windows SSH agent offers no key; in 1Password for Windows, unlock it and enable Settings > Developer > Use the SSH Agent, then rerun"
+    # zshenv, which sets this for every later shell, is not deployed yet.
+    export GIT_SSH_COMMAND="$windows_ssh/ssh.exe"
+fi
+
 # The README's apt list, through the parser test-mise-linux uses.
-mapfile -t packages < <(bash "$public_dir/tests/run-mise-linux.sh" --apt-packages "$public_dir/README.md")
-(( ${#packages[@]} > 0 )) || die "no apt packages found in README.md"
+list=$(bash "$public_dir/tests/run-mise-linux.sh" --apt-packages "$public_dir/README.md")
+[[ -n "$list" ]] || die "no apt packages found in README.md"
+packages=()
+while IFS= read -r package; do packages+=("$package"); done <<<"$list"
 sudo apt-get update
+# A WSL image is a snapshot with no installer to update it.
+if $wsl; then sudo apt-get upgrade -y; fi
 sudo apt-get install -y "${packages[@]}"
+
+# A WSL image has no installer to ask for a locale, and zshenv exports this one.
+# Set the default even when the locale exists: a run may have stopped in between.
+# openssh-client is for the ssh-keygen that `just wsl-github-ssh` checks keys with.
+if $wsl; then
+    sudo apt-get install -y locales openssh-client
+    locale -a | grep -ixE 'en_US\.utf-?8' >/dev/null || sudo locale-gen en_US.UTF-8
+    sudo update-locale LANG=en_US.UTF-8
+fi
 
 # mise installs every CLI tool, just and gh included, verified against the
 # tracked lockfile. Run from / so mise reads only the tracked config, whatever
@@ -41,29 +71,40 @@ sudo apt-get install -y "${packages[@]}"
 mise_env=$(cd / && MISE_GLOBAL_CONFIG_FILE="$mise_config" "$mise_bin" env -s bash)
 eval "$mise_env"
 
-[[ -x /opt/1Password/op-ssh-sign ]] || just --justfile "$public_dir/Justfile" linux-1password
-
-# Pin GitHub's published SSH host keys for port 22 and its port-443 endpoint,
-# so neither the first clone nor a later push stops on an unknown host key.
-known_hosts="$HOME/.ssh/known_hosts"
-hosts=(github.com '[ssh.github.com]:443')
-missing=()
-for host in "${hosts[@]}"; do
-    ssh-keygen -F "$host" -f "$known_hosts" >/dev/null 2>&1 || missing+=("$host")
-done
-if (( ${#missing[@]} > 0 )); then
-    keys="$(curl -fsSL https://api.github.com/meta |
-        python3 -Ic 'import json, sys; print("\n".join(json.load(sys.stdin)["ssh_keys"]))')"
-    [[ -n "$keys" ]] || die "no SSH host keys in GitHub's API metadata"
-    [[ -d "$HOME/.ssh" ]] || mkdir -m 700 "$HOME/.ssh"
-    for host in "${missing[@]}"; do
-        while IFS= read -r key; do printf '%s %s\n' "$host" "$key"; done <<<"$keys" >>"$known_hosts"
+# Pin GitHub's published SSH host keys, so neither the first clone nor a later
+# push stops on an unknown host key: on WSL for the Windows client, whose files
+# the recipe owns, and on native Linux for port 22 and the port-443 endpoint.
+pin_native_host_keys() {
+    local known_hosts hosts missing host keys key
+    known_hosts="$HOME/.ssh/known_hosts"
+    hosts=(github.com '[ssh.github.com]:443')
+    missing=()
+    for host in "${hosts[@]}"; do
+        ssh-keygen -F "$host" -f "$known_hosts" >/dev/null 2>&1 || missing+=("$host")
     done
+    if (( ${#missing[@]} > 0 )); then
+        keys="$(curl -fsSL https://api.github.com/meta |
+            python3 -Ic 'import json, sys; print("\n".join(json.load(sys.stdin)["ssh_keys"]))')"
+        [[ -n "$keys" ]] || die "no SSH host keys in GitHub's API metadata"
+        [[ -d "$HOME/.ssh" ]] || mkdir -m 700 "$HOME/.ssh"
+        for host in "${missing[@]}"; do
+            while IFS= read -r key; do printf '%s %s\n' "$host" "$key"; done <<<"$keys" >>"$known_hosts"
+        done
+    fi
+}
+
+if $wsl; then
+    just --justfile "$public_dir/Justfile" wsl-github-ssh
+else
+    [[ -x /opt/1Password/op-ssh-sign ]] || just --justfile "$public_dir/Justfile" linux-1password
+    pin_native_host_keys
 fi
 
 # Every SSH step below needs 1Password's agent: the private clone and the
-# switch of this checkout's remote to SSH.
+# switch of this checkout's remote to SSH. On WSL the Windows agent already
+# answered above.
 wait_for_agent() {
+    if $wsl; then return 0; fi
     until [[ -S "$agent_sock" ]]; do
         read -r -p "In 1Password, enable Settings > Developer > Use the SSH Agent, then press Enter "
     done
@@ -71,7 +112,8 @@ wait_for_agent() {
 
 if [[ -n "$private_remote" && ! -d "$private_dir/.git" ]]; then
     wait_for_agent
-    # zshenv is not deployed yet, so point this clone at the 1Password agent.
+    # zshenv is not deployed yet, so point this clone at the 1Password agent;
+    # on WSL the Windows client ignores this socket.
     SSH_AUTH_SOCK="$agent_sock" git clone "$private_remote" "$private_dir"
 fi
 
@@ -82,12 +124,27 @@ just --justfile "$public_dir/Justfile" linux-apt
 just --justfile "$public_dir/Justfile" setup
 
 # System layer: Git from the Git maintainers' PPA, 1Password (already present),
-# Docker Engine, private apt lists and the private companion's apps.
-just --justfile "$public_dir/Justfile" linux-system
+# Docker Engine, private apt lists and the private companion's apps. WSL takes
+# only Git from it: the apt lists are in by now, and 1Password, Docker and the
+# desktop apps live on the Windows side, where WinGet installs the packages the
+# companion lists.
+if $wsl; then
+    just --justfile "$public_dir/Justfile" linux-git
+    if [[ -d "$private_dir" ]]; then
+        just --justfile "$public_dir/Justfile" winget-import
+    fi
+else
+    just --justfile "$public_dir/Justfile" linux-system
+fi
 
 # gh signs in through the browser; the SSH key already lives in 1Password.
-gh auth status --hostname github.com >/dev/null 2>&1 ||
+# A new WSL distribution has no browser for gh to open, so say where to go.
+if ! gh auth status --hostname github.com >/dev/null 2>&1; then
+    if $wsl; then
+        echo "Open https://github.com/login/device in your Windows browser and enter the code gh shows."
+    fi
     gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web
+fi
 
 zsh_bin="$(command -v zsh)"
 user="$(id -un)"

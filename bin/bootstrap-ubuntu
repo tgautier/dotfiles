@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Bootstrap a clean native Ubuntu machine from this checkout. Rerunnable: each
+# step checks its own state first. Run it from a terminal (sudo, 1Password).
+#
+#   bin/bootstrap-ubuntu [PRIVATE_REMOTE]
+#
+# PRIVATE_REMOTE, if given, is cloned over SSH into $DOTFILES_PRIVATE_DIR
+# before `just setup`, which skips an absent private checkout.
+set -euo pipefail
+
+public_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+private_dir="${DOTFILES_PRIVATE_DIR:-$HOME/Workspace/tgautier/dotfiles-private}"
+# The Justfile resolves a relative override against the public checkout;
+# resolve it the same way here and hand setup that absolute path.
+[[ "$private_dir" == /* ]] || private_dir="$public_dir/$private_dir"
+export DOTFILES_PRIVATE_DIR="$private_dir"
+private_remote="${1:-}"
+agent_sock="$HOME/.1password/agent.sock"
+mise_bin="$HOME/.local/bin/mise"
+mise_config="$public_dir/config/mise/config.toml"
+
+die() { printf 'bootstrap-ubuntu: %s\n' "$*" >&2; exit 1; }
+
+[[ "$(uname -s)" == Linux ]] && ! grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null ||
+    die "native Linux only"
+command -v apt-get >/dev/null 2>&1 || die "needs apt"
+[[ -t 0 ]] || die "run from a terminal"
+
+# The README's apt list, through the parser test-mise-linux uses.
+mapfile -t packages < <(bash "$public_dir/tests/run-mise-linux.sh" --apt-packages "$public_dir/README.md")
+(( ${#packages[@]} > 0 )) || die "no apt packages found in README.md"
+sudo apt-get update
+sudo apt-get install -y "${packages[@]}"
+
+# mise installs every CLI tool, just and gh included, verified against the
+# tracked lockfile. Run from / so mise reads only the tracked config, whatever
+# ~/.config/mise holds; then put the installs on PATH.
+[[ -x "$mise_bin" ]] || curl -fsSL https://mise.run | sh
+(cd / && MISE_GLOBAL_CONFIG_FILE="$mise_config" "$mise_bin" install --locked)
+# Assign first: eval of a failed, empty substitution would succeed.
+mise_env=$(cd / && MISE_GLOBAL_CONFIG_FILE="$mise_config" "$mise_bin" env -s bash)
+eval "$mise_env"
+
+[[ -x /opt/1Password/op-ssh-sign ]] || just --justfile "$public_dir/Justfile" linux-1password
+
+# Pin GitHub's published SSH host keys for port 22 and its port-443 endpoint,
+# so neither the first clone nor a later push stops on an unknown host key.
+known_hosts="$HOME/.ssh/known_hosts"
+hosts=(github.com '[ssh.github.com]:443')
+missing=()
+for host in "${hosts[@]}"; do
+    ssh-keygen -F "$host" -f "$known_hosts" >/dev/null 2>&1 || missing+=("$host")
+done
+if (( ${#missing[@]} > 0 )); then
+    keys="$(curl -fsSL https://api.github.com/meta |
+        python3 -Ic 'import json, sys; print("\n".join(json.load(sys.stdin)["ssh_keys"]))')"
+    [[ -n "$keys" ]] || die "no SSH host keys in GitHub's API metadata"
+    [[ -d "$HOME/.ssh" ]] || mkdir -m 700 "$HOME/.ssh"
+    for host in "${missing[@]}"; do
+        while IFS= read -r key; do printf '%s %s\n' "$host" "$key"; done <<<"$keys" >>"$known_hosts"
+    done
+fi
+
+# Every SSH step below needs 1Password's agent: the private clone and the
+# switch of this checkout's remote to SSH.
+wait_for_agent() {
+    until [[ -S "$agent_sock" ]]; do
+        read -r -p "In 1Password, enable Settings > Developer > Use the SSH Agent, then press Enter "
+    done
+}
+
+if [[ -n "$private_remote" && ! -d "$private_dir/.git" ]]; then
+    wait_for_agent
+    # zshenv is not deployed yet, so point this clone at the 1Password agent.
+    SSH_AUTH_SOCK="$agent_sock" git clone "$private_remote" "$private_dir"
+fi
+
+# The private apt lists before setup: setup builds the companion's runtimes,
+# and some compile against libraries only those lists carry. Without the
+# companion, linux-apt has nothing to install and says so.
+just --justfile "$public_dir/Justfile" linux-apt
+just --justfile "$public_dir/Justfile" setup
+
+# System layer: Git from the Git maintainers' PPA, 1Password (already present),
+# Docker Engine, private apt lists and the private companion's apps.
+just --justfile "$public_dir/Justfile" linux-system
+
+# gh signs in through the browser; the SSH key already lives in 1Password.
+gh auth status --hostname github.com >/dev/null 2>&1 ||
+    gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web
+
+zsh_bin="$(command -v zsh)"
+user="$(id -un)"
+[[ "$(getent passwd "$user" | cut -d: -f7)" == "$zsh_bin" ]] || sudo chsh -s "$zsh_bin" "$user"
+
+origin="$(git -C "$public_dir" remote get-url origin)"
+if [[ "$origin" =~ ^https://github\.com/(.+)$ ]]; then
+    wait_for_agent
+    git -C "$public_dir" remote set-url origin "git@github.com:${BASH_REMATCH[1]}"
+fi
+
+echo "Done. Log out and back in to start zsh."

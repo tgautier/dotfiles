@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# roborev pre-push hook v3 - flushes pending post-commit batches before push
+_roborev_flush() {
+ROBOREV="/opt/homebrew/bin/roborev"
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null)
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
+fi
+_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0
+cat > "$_roborev_input"
+"$ROBOREV" post-commit --flush-push < "$_roborev_input" 2>/dev/null || true
+exec 0< "$_roborev_input"
+rm -f "$_roborev_input"
+}
+_roborev_flush
+# roborev hook end
+# Require signature headers on pushed ancestry, history shared with the
+# remote's main, and exact-tip local CI evidence. Git passes the remote name
+# and URL as arguments.
+
+set -euo pipefail
+# Push sends the real commit graph, so the checks below must not see the one
+# local refs/replace entries would substitute for it.
+export GIT_NO_REPLACE_OBJECTS=1
+
+hook_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=lib/git-integrity.sh
+source "$hook_root/.githooks/lib/git-integrity.sh"
+
+readonly PROTECTED_BRANCHES=(main master)
+
+is_protected() {
+  local ref=$1 branch
+  for branch in "${PROTECTED_BRANCHES[@]}"; do
+    [[ "$ref" == "refs/heads/$branch" ]] && return 0
+  done
+  return 1
+}
+
+# Print whether the remote lists any ref. A plain listing never shows the
+# unborn HEAD a new GitHub repository reports, so a repository with a default
+# branch set and no commits still reads as empty.
+remote_state() {
+  local remote_url=$1 status=0
+  git ls-remote --exit-code "$remote_url" >/dev/null </dev/null || status=$?
+  case "$status" in
+    0) printf '%s\n' populated ;;
+    2) printf '%s\n' empty ;;
+    *)
+      printf 'pre-push: could not list refs on %s\n' "$remote_url" >&2
+      return 1
+      ;;
+  esac
+}
+
+# Seed an empty remote, the one push that can create main. It accepts a single
+# ref, main, carrying one parentless commit with a signature header; the exact
+# tip gate then requires local CI evidence for that commit. Once main exists
+# the remote is never empty again, and branch protection forbids deleting it,
+# so this path stays dormant after the first push.
+seed_empty_remote() {
+  local remote_url=$1 local_ref local_sha remote_ref remote_sha parents
+  shift
+  if [[ $# -ne 1 ]]; then
+    printf 'pre-push: %s has no refs; seed it with main alone, one ref per push\n' "$remote_url" >&2
+    return 1
+  fi
+  read -r local_ref local_sha remote_ref remote_sha <<<"$1"
+  if [[ "$remote_ref" != refs/heads/main ]]; then
+    printf 'pre-push: %s has no refs; the first push must create main, not %s\n' "$remote_url" "$remote_ref" >&2
+    return 1
+  fi
+  if git_integrity_is_zero_sha "$local_sha" || ! git_integrity_is_zero_sha "$remote_sha"; then
+    printf 'pre-push: %s has no refs; seeding main must create it from a commit\n' "$remote_url" >&2
+    return 1
+  fi
+  # Read the parents from the commit object itself: a shallow clone grafts its
+  # boundary commits as parentless, so rev-list would call a cut tip a root.
+  if ! parents=$(git cat-file -p "$local_sha^{commit}" 2>&1 </dev/null); then
+    printf 'pre-push: local ref %s is not a readable commit: %s\n' "$local_sha" "$parents" >&2
+    return 1
+  fi
+  parents=$(printf '%s\n' "$parents" | awk '/^$/ { body = 1 } !body && /^parent / { n++ } END { print n + 0 }')
+  if [[ "$parents" != 0 ]]; then
+    printf 'pre-push: %s has no refs; seed main with a single parentless root commit, not %s\n' "$remote_url" "$local_sha" >&2
+    return 1
+  fi
+  if ! git_integrity_has_signature_header "$local_sha"; then
+    printf 'pre-push: commit %s has no Git signature header; repair signing and recreate the commit before pushing\n' "$local_sha" >&2
+    return 1
+  fi
+  printf '%s\n' "$local_sha"
+}
+
+validate_push_refs() {
+  local remote_url=$1 line local_ref local_sha remote_ref remote_sha branch state
+  local -a ref_lines=()
+  shipping_sha=""
+
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && ref_lines+=("$line")
+  done
+  [[ ${#ref_lines[@]} -gt 0 ]] || return 0
+
+  # Without a URL the remote cannot be listed; the ordinary checks below refuse
+  # that push once the signature audit has run.
+  if [[ -n "$remote_url" ]]; then
+    state=$(remote_state "$remote_url") || return 1
+    if [[ "$state" == empty ]]; then
+      shipping_sha=$(seed_empty_remote "$remote_url" "${ref_lines[@]}") || return 1
+      return 0
+    fi
+  fi
+
+  for line in "${ref_lines[@]}"; do
+    read -r local_ref local_sha remote_ref remote_sha <<<"$line"
+    [[ -n "$local_ref" ]] || continue
+    if is_protected "$remote_ref"; then
+      branch=${remote_ref#refs/heads/}
+      if git_integrity_is_zero_sha "$local_sha"; then
+        printf 'pre-push: refusing to delete %s\n' "$branch" >&2
+      else
+        printf 'pre-push: direct pushes to %s are forbidden; publish a feature branch and merge a pull request\n' "$branch" >&2
+      fi
+      return 1
+    fi
+
+    # Signatures first: that audit refuses a shallow history, which could not
+    # prove shared history either.
+    git_integrity_check_push_signatures "$local_sha" "$remote_sha" || return 1
+    git_integrity_check_shared_history "$local_sha" "$remote_url" || return 1
+
+    if ! git_integrity_is_zero_sha "$local_sha" && [[ "$remote_ref" == refs/heads/* ]]; then
+      if [[ -n "$shipping_sha" && "$shipping_sha" != "$local_sha" ]]; then
+        printf '%s\n' "pre-push: push one branch tip at a time so local CI can prove the exact commit" >&2
+        return 1
+      fi
+      shipping_sha=$local_sha
+    fi
+  done
+}
+
+checkout_state() {
+  local state
+  if ! state=$(git status --porcelain=v1 --untracked-files=normal 2>&1); then
+    printf 'pre-push: could not inspect checkout state: %s\n' "$state" >&2
+    return 1
+  fi
+  printf '%s' "$state"
+}
+
+run_local_gate() {
+  local expected_sha=$1 repo_root head_sha state
+  repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+    printf '%s\n' "pre-push: could not resolve the checkout root" >&2
+    return 1
+  }
+  if [[ "$(cd -- "$repo_root" && pwd -P)" != "$hook_root" ]]; then
+    printf "%s\n" "pre-push: installed hook root does not match this checkout; run 'just git-hooks' here" >&2
+    return 1
+  fi
+  head_sha=$(git rev-parse HEAD 2>/dev/null) || {
+    printf '%s\n' "pre-push: could not resolve HEAD" >&2
+    return 1
+  }
+  if [[ "$expected_sha" != "$head_sha" ]]; then
+    printf 'pre-push: branch tip %s is not checked-out HEAD %s\n' "$expected_sha" "$head_sha" >&2
+    return 1
+  fi
+  state=$(checkout_state) || return 1
+  if [[ -n "$state" ]]; then
+    printf '%s\n' "pre-push: checkout is dirty; commit or remove all tracked and untracked changes" >&2
+    return 1
+  fi
+  git_integrity_check_local_ci_attestation "$expected_sha" || return 1
+  printf 'pre-push: exact-tip local CI attestation accepted for %s\n' "$expected_sha" >&2
+}
+
+main() {
+  local shipping_sha=""
+  validate_push_refs "${2:-}" || return 1
+  [[ -n "$shipping_sha" ]] || return 0
+  run_local_gate "$shipping_sha"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi

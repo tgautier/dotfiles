@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# Fixture-test bin/wsl-github-ssh without reaching Windows or GitHub: a fake
+# ssh client reads the fixture's config the way ssh.exe reads the Windows one,
+# and a meta file stands in for api.github.com/meta.
+set -euo pipefail
+
+cleanup_root=
+
+cleanup() {
+    if [[ -n "$cleanup_root" && -d "$cleanup_root" ]]; then
+        rm -rf -- "$cleanup_root"
+    fi
+}
+
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+# GitHub's published keys, copied by hand from api.github.com/meta rather
+# than produced by the script.
+readonly ED25519='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+readonly ECDSA='ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg='
+# Base64-shaped, so it passes the character pattern, but cut short.
+readonly TRUNCATED='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6'
+
+# Runs the script against fixture directory $1 with the fake client.
+run_script() {
+    WSL_GITHUB_SSH_DIR="$1" WSL_GITHUB_SSH_EXE="$fake_ssh" WSL_GITHUB_SSH_META="$meta" \
+        "$script" 2>&1 </dev/null
+}
+
+expect_success() {
+    local label=$1 dir=$2 output
+    if ! output=$(run_script "$dir"); then
+        printf '%s\n' "$output" >&2
+        fail "$label failed"
+    fi
+    printf '%s\n' "$output"
+}
+
+expect_failure() {
+    local label=$1 dir=$2 expected=$3 output
+    if output=$(run_script "$dir"); then
+        printf '%s\n' "$output" >&2
+        fail "$label succeeded"
+    fi
+    [[ "$output" == *"$expected"* ]] || { printf '%s\n' "$output" >&2; fail "$label failed for the wrong reason"; }
+}
+
+main() {
+    local script_dir tmp output dir before
+    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+    script="$script_dir/../bin/wsl-github-ssh"
+    [[ -x "$script" ]] || fail "missing executable: $script"
+    command -v jq >/dev/null 2>&1 || fail "jq is not on PATH; run this through just"
+    command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is not on PATH"
+    # The fixture keys must themselves parse, or every case below is moot.
+    ssh-keygen -l -f - <<<"$ED25519" >/dev/null 2>&1 || fail "fixture ed25519 key does not parse"
+    ssh-keygen -l -f - <<<"$ECDSA" >/dev/null 2>&1 || fail "fixture ecdsa key does not parse"
+    if ssh-keygen -l -f - <<<"$TRUNCATED" >/dev/null 2>&1; then fail "fixture truncated key parses"; fi
+
+    tmp=$(mktemp -d)
+    tmp=$(cd "$tmp" && pwd -P)
+    cleanup_root=$tmp
+    trap cleanup EXIT
+
+    meta="$tmp/meta.json"
+    printf '{"ssh_keys":["%s","%s"]}\n' "$ED25519" "$ECDSA" >"$meta"
+
+    # The fake client answers -G from the fixture's config like ssh.exe, and
+    # GitHub's greeting with status 1 only when that config routes to 443.
+    fake_ssh="$tmp/ssh.exe"
+    cat >"$fake_ssh" <<'EOF'
+#!/usr/bin/env bash
+config="$FAKE_SSH_DIR/config"
+routed=0
+if [[ -f "$config" ]] && grep -Fqx '    HostName ssh.github.com' "$config" && grep -Fqx '    Port 443' "$config"; then
+    routed=1
+fi
+if [[ "$1" == -G ]]; then
+    # FAKE_SSH_ROUTE=user models a Match on the remote user that sends
+    # git@github.com to port 22 while a bare github.com still gets 443.
+    if [[ "${FAKE_SSH_ROUTE:-on}" == user && "$2" == git@github.com ]]; then routed=0; fi
+    if ((routed)) && [[ "${FAKE_SSH_ROUTE:-on}" == lookalike ]]; then
+        printf 'hostname ssh-github.com\r\nport 443\r\n'
+    elif ((routed)) && [[ "${FAKE_SSH_ROUTE:-on}" != off ]]; then
+        printf 'hostname ssh.github.com\r\nport 443\r\n'
+    else
+        printf 'hostname github.com\r\nport 22\r\n'
+    fi
+    # FAKE_SSH_STRICT and FAKE_SSH_ALIAS model the system-wide config, which
+    # ssh reads after the user config, so a value the user config sets wins.
+    if [[ -f "$config" ]] && grep -Fqx '    StrictHostKeyChecking yes' "$config"; then
+        printf 'stricthostkeychecking true\r\n'
+    else
+        printf 'stricthostkeychecking %s\r\n' "${FAKE_SSH_STRICT:-ask}"
+    fi
+    if [[ -n "${FAKE_SSH_ALIAS:-}" ]]; then printf 'hostkeyalias %s\r\n' "$FAKE_SSH_ALIAS"; fi
+    exit 0
+fi
+if ((routed)) && [[ "${FAKE_SSH_AUTH:-ok}" == ok ]]; then
+    printf "Hi fixture! You've successfully authenticated, but GitHub does not provide shell access.\r\n" >&2
+    exit 1
+fi
+echo "ssh: connect to host github.com port 22: Connection timed out" >&2
+exit 255
+EOF
+    chmod 0755 "$fake_ssh"
+
+    # A fresh directory gets the config block and both pins, then the check passes.
+    dir="$tmp/fresh"
+    output=$(FAKE_SSH_DIR="$dir" expect_success 'fresh setup' "$dir")
+    [[ "$output" == *"wrote $dir/config"* && "$output" == *'pinned 2 GitHub key(s)'* && "$output" == *'authenticated over ssh.github.com:443'* ]] ||
+        fail "fresh setup output: $output"
+    [[ "$(<"$dir/config")" == *$'Host github.com\n    HostName ssh.github.com\n    Port 443\n    User git'* ]] || fail "config block not written"
+    grep -Fqx "[ssh.github.com]:443 $ED25519" "$dir/known_hosts" || fail "ed25519 key not pinned"
+    grep -Fqx "[ssh.github.com]:443 $ECDSA" "$dir/known_hosts" || fail "ecdsa key not pinned"
+    echo "wsl-github-ssh fresh setup OK"
+
+    # A rerun changes neither file.
+    before=$(cat "$dir/config" "$dir/known_hosts")
+    output=$(FAKE_SSH_DIR="$dir" expect_success 'rerun' "$dir")
+    [[ "$output" == *'is the one this recipe writes'* && "$output" == *'already pins'* ]] || fail "rerun output: $output"
+    [[ "$(cat "$dir/config" "$dir/known_hosts")" == "$before" ]] || fail "rerun changed a file"
+    echo "wsl-github-ssh rerun OK"
+
+    # An existing known_hosts keeps its entries, gains only the missing pin,
+    # and a last line without a newline is not glued to it.
+    dir="$tmp/partial"
+    mkdir -p "$dir"
+    printf 'github.com %s\r\n[ssh.github.com]:443 %s' "$ED25519" "$ED25519" >"$dir/known_hosts"
+    output=$(FAKE_SSH_DIR="$dir" expect_success 'partial pins' "$dir")
+    [[ "$output" == *'pinned 1 GitHub key(s)'* ]] || fail "partial pins output: $output"
+    grep -Fq "github.com $ED25519" "$dir/known_hosts" || fail "existing entry lost"
+    grep -Fqx "[ssh.github.com]:443 $ECDSA" "$dir/known_hosts" || fail "missing pin not added on its own line"
+    echo "wsl-github-ssh partial pins OK"
+
+    # A known_hosts that ends in a newline gains the pins with no blank line.
+    dir="$tmp/newline"
+    mkdir -p "$dir"
+    printf 'github.com %s\n' "$ED25519" >"$dir/known_hosts"
+    FAKE_SSH_DIR="$dir" expect_success 'newline-terminated known_hosts' "$dir" >/dev/null
+    if grep -qx '' "$dir/known_hosts"; then fail "a blank line was added to known_hosts"; fi
+    [[ "$(wc -l <"$dir/known_hosts")" -eq 3 ]] || fail "known_hosts does not hold three lines"
+    echo "wsl-github-ssh newline-terminated known_hosts OK"
+
+    # A config holding the block among other entries is not one the recipe
+    # wrote: it is refused unchanged and nothing is pinned.
+    dir="$tmp/mixed"
+    mkdir -p "$dir"
+    { printf 'Host example\n    HostName example.invalid\n\n'; cat "$tmp/fresh/config"; printf '\nHost *\n    HostKeyAlias github.com\n'; } >"$dir/config"
+    before=$(cat "$dir/config")
+    FAKE_SSH_DIR="$dir" expect_failure 'mixed config' "$dir" 'is not the one this recipe writes'
+    [[ "$(cat "$dir/config")" == "$before" ]] || fail "mixed config was changed"
+    [[ ! -e "$dir/known_hosts" ]] || fail "keys pinned despite the refused mixed config"
+    echo "wsl-github-ssh mixed config OK"
+
+    # A route that does not resolve to 443 stops before any key is pinned.
+    dir="$tmp/unrouted"
+    FAKE_SSH_DIR="$dir" FAKE_SSH_ROUTE=off expect_failure 'unresolved route' "$dir" 'does not route git@github.com'
+    [[ ! -e "$dir/known_hosts" ]] || fail "keys pinned although the route did not resolve"
+    # So does a route that only the bare host name resolves to 443.
+    dir="$tmp/user-routed"
+    FAKE_SSH_DIR="$dir" FAKE_SSH_ROUTE=user expect_failure 'user-dependent route' "$dir" 'does not route git@github.com'
+    [[ ! -e "$dir/known_hosts" ]] || fail "keys pinned although git@github.com did not resolve to 443"
+    echo "wsl-github-ssh unresolved route OK"
+
+    # A look-alike host on port 443 is refused before any key is pinned.
+    dir="$tmp/lookalike"
+    FAKE_SSH_DIR="$dir" FAKE_SSH_ROUTE=lookalike expect_failure 'look-alike host' "$dir" 'does not route git@github.com'
+    [[ ! -e "$dir/known_hosts" ]] || fail "keys pinned for a look-alike host"
+    echo "wsl-github-ssh look-alike host OK"
+
+    # A system-wide config that turns off host-key checking loses to the
+    # block's own setting, and the recipe succeeds.
+    dir="$tmp/system-strict"
+    FAKE_SSH_DIR="$dir" FAKE_SSH_STRICT=false expect_success 'system host-key checking off' "$dir" >/dev/null
+    # A system-wide HostKeyAlias, which the block does not set, is refused
+    # before any key is pinned.
+    dir="$tmp/system-alias"
+    FAKE_SSH_DIR="$dir" FAKE_SSH_ALIAS=github.com expect_failure 'system host-key alias' "$dir" 'sets a HostKeyAlias'
+    [[ ! -e "$dir/known_hosts" ]] || fail "keys pinned with a host-key alias"
+    echo "wsl-github-ssh host-key settings OK"
+
+    # A config the script did not write is left alone, and nothing is pinned.
+    dir="$tmp/foreign"
+    mkdir -p "$dir"
+    printf 'Host example\n    HostName example.invalid\n' >"$dir/config"
+    before=$(cat "$dir/config")
+    FAKE_SSH_DIR="$dir" expect_failure 'foreign config' "$dir" 'is not the one this recipe writes'
+    [[ "$(cat "$dir/config")" == "$before" ]] || fail "foreign config was changed"
+    [[ ! -e "$dir/known_hosts" ]] || fail "keys pinned despite the refused config"
+    echo "wsl-github-ssh foreign config OK"
+
+    # A meta answer without keys, or with a malformed key, writes nothing.
+    dir="$tmp/no-keys"
+    printf '{"ssh_keys":[]}\n' >"$meta"
+    FAKE_SSH_DIR="$dir" expect_failure 'empty key list' "$dir" 'did not list'
+    [[ ! -e "$dir/config" && ! -e "$dir/known_hosts" ]] || fail "empty key list wrote a file"
+    printf '{"ssh_keys":["ssh-ed25519 AAAA bad"]}\n' >"$meta"
+    FAKE_SSH_DIR="$dir" expect_failure 'malformed key' "$dir" 'unexpected SSH host key'
+    [[ ! -e "$dir/config" && ! -e "$dir/known_hosts" ]] || fail "malformed key wrote a file"
+    printf '{"ssh_keys":["%s","%s"]}\n' "$ED25519" "$TRUNCATED" >"$meta"
+    FAKE_SSH_DIR="$dir" expect_failure 'truncated key' "$dir" 'does not parse'
+    [[ ! -e "$dir/config" && ! -e "$dir/known_hosts" ]] || fail "truncated key wrote a file"
+    printf '{"ssh_keys":["%s",""]}\n' "$ED25519" >"$meta"
+    FAKE_SSH_DIR="$dir" expect_failure 'trailing empty key' "$dir" 'did not list'
+    [[ ! -e "$dir/config" && ! -e "$dir/known_hosts" ]] || fail "trailing empty key wrote a file"
+    printf '{"ssh_keys":["%s","%s"]}\n' "$ED25519" "$ECDSA" >"$meta"
+    echo "wsl-github-ssh key validation OK"
+
+    # A failed login fails the check even when the route resolves.
+    dir="$tmp/denied"
+    FAKE_SSH_DIR="$dir" FAKE_SSH_AUTH=denied expect_failure 'denied login' "$dir" 'did not authenticate'
+    echo "wsl-github-ssh failed login OK"
+}
+
+main "$@"

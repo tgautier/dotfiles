@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Route WSL git's SSH connections to GitHub over port 443.
+#
+# On WSL, zshenv points GIT_SSH_COMMAND at the Windows ssh.exe so git can use
+# the 1Password agent on the Windows side. That client reads the Windows
+# %USERPROFILE%\.ssh files, not ~/.ssh in WSL, so a WSL Host block never
+# reaches it. This script gives the Windows client GitHub's port-443 endpoint:
+#
+#   1. It writes a `Host github.com` block that sends ssh to ssh.github.com on
+#      port 443, when the Windows config does not exist. It manages only a
+#      config it wrote: any other config is refused and never edited, because
+#      settings beside the block can bypass the pinned keys.
+#   2. It checks that ssh.exe resolves git@github.com to ssh.github.com:443
+#      with strict host-key checking and no host-key alias. The block sets
+#      the known_hosts file and strict checking itself, and the user config
+#      takes precedence over the system-wide one.
+#   3. It pins GitHub's SSH host keys for [ssh.github.com]:443 in the Windows
+#      known_hosts, from GitHub's published key list at api.github.com/meta,
+#      each parsed with ssh-keygen before anything is written, so the first
+#      connection never trusts an unknown key.
+#   4. It checks that GitHub authenticates a real connection.
+#
+# Rerunning it changes nothing once both files hold what it writes.
+#
+# Environment, for tests: WSL_GITHUB_SSH_DIR names the Windows .ssh directory
+# as a WSL path, WSL_GITHUB_SSH_EXE the ssh client, and WSL_GITHUB_SSH_META a
+# file holding the meta JSON instead of fetching it. With the first two set,
+# the WSL check is skipped.
+set -euo pipefail
+
+readonly META_URL=https://api.github.com/meta
+readonly ROUTE_HOST='[ssh.github.com]:443'
+
+die() {
+    printf 'wsl-github-ssh: %s\n' "$*" >&2
+    exit 1
+}
+
+config_block() {
+    cat <<'EOF'
+# Written by the dotfiles `just wsl-github-ssh` recipe: reach GitHub over port 443.
+Host github.com
+    HostName ssh.github.com
+    Port 443
+    User git
+    UserKnownHostsFile ~/.ssh/known_hosts
+    StrictHostKeyChecking yes
+EOF
+}
+
+windows_ssh_dir() {
+    local profile
+    if ! profile=$(cd /mnt/c && /mnt/c/Windows/System32/cmd.exe /d /c 'echo %USERPROFILE%' </dev/null 2>/dev/null | tr -d '\r'); then
+        die "cannot read the Windows USERPROFILE directory"
+    fi
+    [[ -n "$profile" && "$profile" != '%USERPROFILE%' ]] || die "the Windows USERPROFILE directory is empty"
+    profile=$(wslpath -u "$profile") || die "cannot convert $profile to a WSL path"
+    printf '%s/.ssh\n' "$profile"
+}
+
+# Prints GitHub's published SSH host keys, one `<type> <key>` per line.
+github_keys() {
+    local meta keys
+    if [[ -n "${WSL_GITHUB_SSH_META:-}" ]]; then
+        meta=$(cat -- "$WSL_GITHUB_SSH_META") || die "cannot read $WSL_GITHUB_SSH_META"
+    elif ! meta=$(curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' "$META_URL"); then
+        die "cannot fetch GitHub's SSH host keys from $META_URL"
+    fi
+    # Every element must be a non-empty single-line string: command
+    # substitution would drop a trailing empty one before the loop sees it.
+    if ! keys=$(jq -er '.ssh_keys | if type == "array" and length > 0 and all(.[]; type == "string" and length > 0 and (test("[\\r\\n]") | not)) then .[] else error("no ssh_keys") end' <<<"$meta"); then
+        die "$META_URL did not list GitHub's SSH host keys"
+    fi
+    while IFS= read -r key; do
+        [[ "$key" =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)\ [A-Za-z0-9+/]+=*$ ]] ||
+            die "unexpected SSH host key from $META_URL: $key"
+        # The pattern admits a truncated key; ssh-keygen parses the whole one.
+        ssh-keygen -l -f - <<<"$key" >/dev/null 2>&1 ||
+            die "SSH host key from $META_URL does not parse: $key"
+    done <<<"$keys"
+    printf '%s\n' "$keys"
+}
+
+write_config() {
+    local config=$1 tmp content
+    if [[ -e "$config" || -L "$config" ]]; then
+        content=$(tr -d '\r' <"$config") || die "cannot read $config"
+        if [[ "$content" == "$(config_block)" ]]; then
+            echo "wsl-github-ssh: $config is the one this recipe writes"
+            return 0
+        fi
+        die "$config already exists and is not the one this recipe writes, so it is left alone; this recipe manages only a Windows ssh config it wrote, so move that file aside and rerun"
+    fi
+    tmp=$(mktemp "$config.XXXXXX")
+    if ! config_block >"$tmp" || ! mv -- "$tmp" "$config"; then
+        rm -f -- "$tmp"
+        die "cannot write $config"
+    fi
+    echo "wsl-github-ssh: wrote $config"
+}
+
+pin_keys() {
+    local known_hosts=$1 keys=$2 tmp line added=0
+    tmp=$(mktemp "$known_hosts.XXXXXX")
+    if [[ -e "$known_hosts" ]] && ! cat -- "$known_hosts" >"$tmp"; then
+        rm -f -- "$tmp"
+        die "cannot read $known_hosts"
+    fi
+    # A file that does not end in a newline would glue the first pin onto its
+    # last line. Command substitution drops a final newline, so a file that
+    # ends in one yields an empty string here.
+    if [[ -s "$tmp" && -n "$(tail -c 1 -- "$tmp")" ]]; then
+        printf '\n' >>"$tmp" || { rm -f -- "$tmp"; die "cannot write $known_hosts"; }
+    fi
+    while IFS= read -r key; do
+        line="$ROUTE_HOST $key"
+        # grep reads all of its input, so pipefail cannot see SIGPIPE here.
+        if tr -d '\r' <"$tmp" | grep -Fx -- "$line" >/dev/null; then
+            continue
+        fi
+        printf '%s\n' "$line" >>"$tmp" || { rm -f -- "$tmp"; die "cannot write $known_hosts"; }
+        added=$((added + 1))
+    done <<<"$keys"
+    if ((added == 0)); then
+        rm -f -- "$tmp"
+        echo "wsl-github-ssh: $known_hosts already pins GitHub's keys for $ROUTE_HOST"
+        return 0
+    fi
+    mv -- "$tmp" "$known_hosts" || { rm -f -- "$tmp"; die "cannot write $known_hosts"; }
+    echo "wsl-github-ssh: pinned $added GitHub key(s) for $ROUTE_HOST in $known_hosts"
+}
+
+check_route() {
+    local ssh_exe=$1 resolved
+    # Resolve the target git connects to: a Match on the remote user can
+    # route git@github.com differently from a bare github.com.
+    if ! resolved=$("$ssh_exe" -G git@github.com </dev/null 2>&1 | tr -d '\r'); then
+        die "ssh -G git@github.com failed: $resolved"
+    fi
+    if ! grep -Fqx 'hostname ssh.github.com' <<<"$resolved" || ! grep -Fqx 'port 443' <<<"$resolved"; then
+        die "ssh does not route git@github.com to ssh.github.com:443; check that no earlier entry in the Windows ssh config matches github.com"
+    fi
+    # The pins protect the connection only while ssh checks host keys against
+    # them. ssh keeps the first value it reads and reads the user config before
+    # the system-wide one, so the block's own settings win; only a HostKeyAlias,
+    # which the block does not set, can still come from the system config.
+    if ! grep -Fqx 'stricthostkeychecking true' <<<"$resolved"; then
+        die "ssh does not check git@github.com's host key strictly; check the Windows ssh config"
+    fi
+    if grep -q '^hostkeyalias ' <<<"$resolved"; then
+        die "the Windows ssh configuration sets a HostKeyAlias for git@github.com, so the pins would not be used; remove it, then rerun"
+    fi
+    echo "wsl-github-ssh: ssh routes git@github.com to ssh.github.com:443 and checks its host keys"
+}
+
+check_login() {
+    local ssh_exe=$1 output status
+    # GitHub answers a successful login with exit status 1 and a greeting, as
+    # it offers no shell.
+    status=0
+    output=$("$ssh_exe" -T -o BatchMode=yes git@github.com </dev/null 2>&1 | tr -d '\r') || status=$?
+    if [[ "$status" -ne 1 || "$output" != *'successfully authenticated'* ]]; then
+        die "GitHub did not authenticate over port 443 (status $status): $output"
+    fi
+    echo "wsl-github-ssh: GitHub authenticated over ssh.github.com:443"
+}
+
+main() {
+    local ssh_dir ssh_exe keys
+    ssh_exe=${WSL_GITHUB_SSH_EXE:-/mnt/c/Windows/System32/OpenSSH/ssh.exe}
+    if [[ -n "${WSL_GITHUB_SSH_DIR:-}" && -n "${WSL_GITHUB_SSH_EXE:-}" ]]; then
+        ssh_dir=$WSL_GITHUB_SSH_DIR
+    else
+        grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null || die "this script runs only under WSL"
+        ssh_dir=${WSL_GITHUB_SSH_DIR:-$(windows_ssh_dir)}
+    fi
+    [[ -x "$ssh_exe" ]] || die "the ssh client is not executable: $ssh_exe"
+    command -v ssh-keygen >/dev/null 2>&1 || die "ssh-keygen is not installed; install openssh-client"
+    # Fetch and validate the keys before writing anything.
+    keys=$(github_keys)
+    mkdir -p -- "$ssh_dir" || die "cannot create $ssh_dir"
+    write_config "$ssh_dir/config"
+    check_route "$ssh_exe"
+    pin_keys "$ssh_dir/known_hosts" "$keys"
+    check_login "$ssh_exe"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

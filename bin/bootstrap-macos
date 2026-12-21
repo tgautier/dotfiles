@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Bootstrap a clean Mac from this checkout. Rerunnable: each step checks its
+# own state first. Run it from a terminal (sudo, 1Password).
+#
+#   bin/bootstrap-macos [PRIVATE_REMOTE]
+#
+# This repository installs only Homebrew itself, mise with its pinned tools
+# and 1Password. Every other app comes from the private companion's Brewfile
+# through `just setup`. PRIVATE_REMOTE, if given, is cloned over SSH into
+# $DOTFILES_PRIVATE_DIR before `just setup`.
+set -euo pipefail
+
+public_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+private_dir="${DOTFILES_PRIVATE_DIR:-$HOME/Workspace/tgautier/dotfiles-private}"
+# The Justfile resolves a relative override against the public checkout;
+# resolve it the same way here and hand setup that absolute path.
+[[ "$private_dir" == /* ]] || private_dir="$public_dir/$private_dir"
+export DOTFILES_PRIVATE_DIR="$private_dir"
+private_remote="${1:-}"
+agent_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+mise_bin="$HOME/.local/bin/mise"
+mise_config="$public_dir/config/mise/config.toml"
+
+die() { printf 'bootstrap-macos: %s\n' "$*" >&2; exit 1; }
+
+[[ "$(uname -s)" == Darwin ]] || die "macOS only"
+# The tracked mise lock carries macOS artifacts for Apple Silicon only.
+[[ "$(uname -m)" == arm64 ]] || die "Apple Silicon only: the tracked mise lock has no Intel macOS artifacts"
+[[ -t 0 ]] || die "run from a terminal"
+
+# Homebrew's own installer, when no brew exists yet. It also installs the
+# Command Line Tools, and on Apple Silicon it uses /opt/homebrew.
+brew_bin=/opt/homebrew/bin/brew
+if [[ ! -x "$brew_bin" ]]; then
+    installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)
+    [[ -n "$installer" ]] || die "Homebrew's installer download was empty"
+    /bin/bash -c "$installer"
+    [[ -x "$brew_bin" ]] || die "Homebrew's installer finished but $brew_bin is missing"
+fi
+# Assign first: eval of a failed, empty substitution would succeed.
+brew_env=$("$brew_bin" shellenv)
+eval "$brew_env"
+
+# mise installs every CLI tool, just, gh and jq included, verified against the
+# tracked lockfile. Run from / so mise reads only the tracked config, whatever
+# ~/.config/mise holds; then put the installs on PATH.
+[[ -x "$mise_bin" ]] || curl -fsSL https://mise.run | sh
+(cd / && MISE_GLOBAL_CONFIG_FILE="$mise_config" "$mise_bin" install --locked)
+mise_env=$(cd / && MISE_GLOBAL_CONFIG_FILE="$mise_config" "$mise_bin" env -s bash)
+eval "$mise_env"
+
+just --justfile "$public_dir/Justfile" mac-1password
+
+# Pin GitHub's published SSH host keys for port 22 and its port-443 endpoint,
+# so neither the first clone nor a later push stops on an unknown host key.
+known_hosts="$HOME/.ssh/known_hosts"
+hosts=(github.com '[ssh.github.com]:443')
+missing=()
+for host in "${hosts[@]}"; do
+    ssh-keygen -F "$host" -f "$known_hosts" >/dev/null 2>&1 || missing+=("$host")
+done
+if (( ${#missing[@]} > 0 )); then
+    keys="$(curl -fsSL https://api.github.com/meta | jq -er '.ssh_keys[]')" ||
+        die "no SSH host keys in GitHub's API metadata"
+    [[ -n "$keys" ]] || die "no SSH host keys in GitHub's API metadata"
+    [[ -d "$HOME/.ssh" ]] || mkdir -m 700 "$HOME/.ssh"
+    for host in "${missing[@]}"; do
+        while IFS= read -r key; do printf '%s %s\n' "$host" "$key"; done <<<"$keys" >>"$known_hosts"
+    done
+fi
+
+# Every SSH step below needs 1Password's agent: the private clone and the
+# switch of this checkout's remote to SSH.
+wait_for_agent() {
+    until [[ -S "$agent_sock" ]]; do
+        read -r -p "In 1Password, enable Settings > Developer > Use the SSH Agent, then press Enter "
+    done
+}
+
+if [[ -n "$private_remote" && ! -d "$private_dir/.git" ]]; then
+    wait_for_agent
+    # zshenv is not deployed yet, so point this clone at the 1Password agent.
+    SSH_AUTH_SOCK="$agent_sock" git clone "$private_remote" "$private_dir"
+fi
+
+just --justfile "$public_dir/Justfile" setup
+
+# gh signs in through the browser; the SSH key already lives in 1Password.
+gh auth status --hostname github.com >/dev/null 2>&1 ||
+    gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web
+
+origin="$(git -C "$public_dir" remote get-url origin)"
+if [[ "$origin" =~ ^https://github\.com/(.+)$ ]]; then
+    wait_for_agent
+    git -C "$public_dir" remote set-url origin "git@github.com:${BASH_REMATCH[1]}"
+fi
+
+echo "Done. Open a new terminal to load the deployed shell."

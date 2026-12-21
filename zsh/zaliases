@@ -1,0 +1,8 @@
+alias la='ls -lah'
+alias ll='ls -lh'
+
+if [[ "${PLATFORM}" == "macos" ]]; then
+  alias ls='ls -G'
+else
+  alias ls='ls --color=auto'
+fi

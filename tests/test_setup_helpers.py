@@ -1338,8 +1338,39 @@ class MiseAndPythonGateTests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("mise self-update --yes", self.calls_made())
-        self.assertIn("uses the mise tools this checkout pins", completed.stdout)
+        # The recipe runs from this repository, not the deployed fixture, so
+        # the deployed pins did not move and the message must say so.
+        self.assertIn("only this checkout's pins were updated", completed.stderr)
+        self.assertIn(str(source), completed.stderr)
         self.assertEqual((directory / "config.toml").readlink(), source)
+
+        self.environment["DOTFILES_DIR"] = str(REPOSITORY)
+        (directory / "config.toml").unlink()
+        (directory / "config.toml").symlink_to(
+            REPOSITORY / "config" / "mise" / "config.toml"
+        )
+        completed = self.run_just("update-mise")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("uses the mise tools this checkout pins", completed.stdout)
+
+    def test_deployed_pins_are_installed_when_another_checkout_runs_setup(self) -> None:
+        completed = self.run_just("_mise-deployed-install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls_made(), ["mise install --locked"])
+        deployed = self.checkout / "config" / "mise" / "config.toml"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines(), [f"/ {deployed}"]
+        )
+
+    def test_deployed_pins_are_not_installed_twice(self) -> None:
+        self.environment["DOTFILES_DIR"] = str(REPOSITORY)
+
+        completed = self.run_just("_mise-deployed-install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls_made(), [])
 
     def test_lint_python_formats_lints_and_type_checks_every_listed_file(self) -> None:
         listed = " ".join(justfile_python_files())
@@ -1751,16 +1782,57 @@ class MiseGlobalLinkTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertFalse(self.target.exists())
 
-        # Its own links pass, and so do public ones its installer takes over,
-        # even one that dangles because the public copy moved.
-        for source in (private, self.public, self.root / "moved"):
-            with self.subTest(source=source.name):
-                shutil.rmtree(self.target, ignore_errors=True)
-                self.target.mkdir(parents=True)
-                for name in self.NAMES:
-                    (self.target / name).symlink_to(source / name)
-
+        # Its own links pass, and so do public ones its installer takes over.
+        for source in (private, self.public):
+            with self.subTest(source=source):
+                self.link_all(source)
                 self.assertEqual(self.link("check").returncode, 0)
+
+        # It takes over a dangling link only when that names the public copy.
+        self.link_all(self.root / "moved")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("Move it aside", completed.stderr)
+
+        shutil.rmtree(self.public)
+        self.link_all(self.public)
+        self.assertEqual(self.link("check").returncode, 0)
+
+    def link_all(self, source: Path) -> None:
+        shutil.rmtree(self.target, ignore_errors=True)
+        self.target.mkdir(parents=True)
+        for name in self.NAMES:
+            (self.target / name).symlink_to(source / name)
+
+    def test_a_parent_that_is_not_a_directory_is_refused(self) -> None:
+        plain = self.root / "plain"
+        plain.write_text("", encoding="utf-8")
+        for path in (self.home / ".config", self.target):
+            for linked in (False, True):
+                with self.subTest(path=path, linked=linked):
+                    shutil.rmtree(self.home)
+                    path.parent.mkdir(parents=True)
+                    if linked:
+                        path.symlink_to(plain)
+                    else:
+                        path.write_text("", encoding="utf-8")
+
+                    completed = self.link("check")
+
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn(f"mv {path} {path}.bak\n", completed.stderr)
+
+    def test_a_linked_parent_is_refused_only_beside_the_companion(self) -> None:
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        self.target.parent.mkdir()
+        self.target.symlink_to(elsewhere)
+        self.assertEqual(self.link("check").returncode, 0)
+
+        self.fill(self.private / "config" / "mise")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("replace it with a real directory", completed.stderr)
 
     def test_setup_checks_first_and_links_before_reading_the_owner(self) -> None:
         body = subprocess.run(

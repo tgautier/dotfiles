@@ -802,14 +802,14 @@ setup:
     # Step 2 installed this checkout's pins, which only its recipes read. A
     #    new shell reads the global config. The private companion's installer
     #    links it during `just link`, so install its pins too; without the
-    #    companion, link this checkout's, whose pins step 2 installed. The
+    #    companion, link the deployed public checkout's. The
     #    assignment keeps a failing owner check fatal: inside [[ ]] its status
     #    would be ignored.
     just _mise-global-link install
     mise_owner=$(just _mise-global-owner)
     case "$mise_owner" in
         private) just _mise-private mise-install ;;
-        public) echo "setup: a new shell uses the mise tools this checkout pins" ;;
+        public) just _mise-deployed-install ;;
         *)
             echo "setup: the private companion did not link ~/.config/mise/config.toml, so a new shell would find no mise tools; update the private checkout" >&2
             exit 1
@@ -861,12 +861,31 @@ _mise-global-link action:
         echo "mise: cannot tell whether the private companion exists at $private" >&2
         exit 1
     fi
-    for path in "$directory" "$HOME/.config"; do
+    # A name still free: mv would put .mise inside an earlier .mise.bak.
+    print_move_aside() {
+        local aside="$1.bak"
+        while [[ -e "$aside" || -L "$aside" ]]; do aside+=.bak; done
+        printf '  mv %q %q\n' "$1" "$aside" >&2
+    }
+    for path in "$HOME/.config" "$directory"; do
         if [[ -L "$path" && ! -e "$path" ]]; then
             echo "mise: $path is a dangling link; repair or remove it, then rerun" >&2
             exit 1
+        elif [[ -e "$path" && ! -d "$path" ]]; then
+            echo "mise: $path is not a directory. Move it aside, then rerun:" >&2
+            print_move_aside "$path"
+            exit 1
+        elif [[ -L "$path" && "$companion" == present ]]; then
+            echo "mise: $path is a link, which the private companion's installer refuses; replace it with a real directory, then rerun" >&2
+            exit 1
         fi
     done
+    # The spellings of the public copy the companion's installer takes over,
+    # even when that copy is gone.
+    public_physical="$public_source"
+    if [[ -d "$public_source" ]]; then
+        public_physical=$(cd "$public_source" && pwd -P)
+    fi
     missing=()
     blocked=()
     for name in mise.lock .mise config.toml; do
@@ -875,9 +894,9 @@ _mise-global-link action:
             continue
         elif [[ ! -e "$entry" && ! -L "$entry" ]]; then
             missing+=("$name")
-        elif [[ "$companion" == present && ! -e "$entry" ]]; then
-            # A dangling link: the companion's installer takes over one that
-            # names the public copy and refuses any other.
+        elif [[ "$companion" == present && ! -e "$entry" ]] &&
+            target=$(readlink "$entry") &&
+            [[ "$target" == "$public_source/$name" || "$target" == "$public_physical/$name" ]]; then
             continue
         else
             blocked+=("$entry")
@@ -886,10 +905,7 @@ _mise-global-link action:
     if (( ${#blocked[@]} > 0 )); then
         echo "mise: setup manages ~/.config/mise, but did not create what is there now. Move it aside, then rerun:" >&2
         for entry in "${blocked[@]}"; do
-            # A name still free: mv would put .mise inside an earlier .mise.bak.
-            aside="$entry.bak"
-            while [[ -e "$aside" || -L "$aside" ]]; do aside+=.bak; done
-            printf '  mv %q %q\n' "$entry" "$aside" >&2
+            print_move_aside "$entry"
         done
         exit 1
     fi
@@ -911,6 +927,20 @@ _mise-global-link action:
         fi
     done
     echo "mise: linked ~/.config/mise to $source_dir"
+
+# Install the pins of the deployed public checkout, which a new shell uses on a
+# machine without the private companion. Setup installed the pins of the
+# checkout running it, which differ in a linked worktree.
+[private]
+_mise-deployed-install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
+    deployed={{ quote(public_dir / "config/mise/config.toml") }}
+    if [[ ! "$deployed" -ef {{ quote(dotfiles_dir / "config/mise/config.toml") }} ]]; then
+        (cd / && MISE_GLOBAL_CONFIG_FILE="$deployed" "$mise_bin" install --locked)
+    fi
+    echo "setup: a new shell uses the mise tools pinned in $deployed"
 
 # Print who owns the global mise config: `private` when
 # ~/.config/mise/config.toml is a link resolving to the private companion's
@@ -1341,7 +1371,14 @@ update-mise:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock
     case "$owner" in
         private) {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-private mise-update ;;
-        public) echo "update-mise: a new shell uses the mise tools this checkout pins" ;;
+        public)
+            deployed={{ quote(public_dir / "config/mise/config.toml") }}
+            if [[ "$config" -ef "$deployed" ]]; then
+                echo "update-mise: a new shell uses the mise tools this checkout pins"
+            else
+                echo "update-mise: only this checkout's pins were updated; a new shell uses those in $deployed. Run 'just update-mise' from that checkout to update them" >&2
+            fi
+            ;;
         *) echo "update-mise: ~/.config/mise/config.toml is missing or not one setup made; no machine-wide mise tools were updated. Run 'just setup' to link it" >&2 ;;
     esac
 

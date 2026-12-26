@@ -1364,6 +1364,18 @@ class MiseAndPythonGateTests(unittest.TestCase):
             self.configs.read_text(encoding="utf-8").splitlines(), [f"/ {deployed}"]
         )
 
+    def test_a_relative_public_checkout_reaches_mise_as_an_absolute_path(self) -> None:
+        # just runs a recipe from the directory of its justfile.
+        self.environment["DOTFILES_DIR"] = os.path.relpath(self.checkout, REPOSITORY)
+
+        completed = self.run_just("_mise-deployed-install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        deployed = self.checkout.resolve() / "config" / "mise" / "config.toml"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines(), [f"/ {deployed}"]
+        )
+
     def test_deployed_pins_are_not_installed_twice(self) -> None:
         self.environment["DOTFILES_DIR"] = str(REPOSITORY)
 
@@ -1821,6 +1833,29 @@ class MiseGlobalLinkTests(unittest.TestCase):
 
                     self.assertNotEqual(completed.returncode, 0)
                     self.assertIn(f"mv {path} {path}.bak\n", completed.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_a_closed_directory_is_refused_unless_nothing_is_missing(self) -> None:
+        self.target.mkdir(parents=True)
+        self.addCleanup(self.target.chmod, 0o755)
+        # A hand-made config it cannot see must not read as missing.
+        (self.target / "config.toml").write_text("", encoding="utf-8")
+        self.target.chmod(0o600)
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(f"cannot search {self.target}", completed.stderr)
+
+        self.target.chmod(0o755)
+        (self.target / "config.toml").unlink()
+        self.target.chmod(0o555)
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(f"cannot create links in {self.target}", completed.stderr)
+
+        self.target.chmod(0o755)
+        self.assertEqual(self.link("install").returncode, 0)
+        self.target.chmod(0o555)
+        self.assertEqual(self.link("install").returncode, 0)
 
     def test_a_linked_parent_is_refused_only_beside_the_companion(self) -> None:
         elsewhere = self.root / "elsewhere"

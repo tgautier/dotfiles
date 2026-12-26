@@ -875,6 +875,10 @@ _mise-global-link action:
             echo "mise: $path is not a directory. Move it aside, then rerun:" >&2
             print_move_aside "$path"
             exit 1
+        elif [[ -d "$path" && ! -x "$path" ]]; then
+            # Its entries would all read as missing.
+            echo "mise: cannot search $path; restore its permissions, then rerun" >&2
+            exit 1
         elif [[ -L "$path" && "$companion" == present ]]; then
             echo "mise: $path is a link, which the private companion's installer refuses; replace it with a real directory, then rerun" >&2
             exit 1
@@ -909,6 +913,14 @@ _mise-global-link action:
         done
         exit 1
     fi
+    if (( ${#missing[@]} > 0 )); then
+        parent="$directory"
+        while [[ ! -d "$parent" ]]; do parent=$(dirname "$parent"); done
+        if [[ ! -w "$parent" ]]; then
+            echo "mise: cannot create links in $parent; make it writable, then rerun" >&2
+            exit 1
+        fi
+    fi
     if [[ "$action" == check || "$companion" == present ]] || (( ${#missing[@]} == 0 )); then
         exit 0
     fi
@@ -936,7 +948,12 @@ _mise-deployed-install:
     #!/usr/bin/env bash
     set -euo pipefail
     mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
-    deployed={{ quote(public_dir / "config/mise/config.toml") }}
+    # DOTFILES_DIR may be relative, and the install runs from /.
+    if ! deployed=$(cd {{ quote(public_dir / "config/mise") }} && pwd -P); then
+        echo "mise: no config/mise in the public checkout at "{{ quote(public_dir) }} >&2
+        exit 1
+    fi
+    deployed+=/config.toml
     if [[ ! "$deployed" -ef {{ quote(dotfiles_dir / "config/mise/config.toml") }} ]]; then
         (cd / && MISE_GLOBAL_CONFIG_FILE="$deployed" "$mise_bin" install --locked)
     fi

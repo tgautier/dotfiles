@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Both bootstrap scripts end by checking that a new login shell can run `just`, and no longer print "Done" when it cannot. With the private companion present, they also run that checkout's own `just setup`.
 
+### Changed
+
+- Bump `just` from 1.59.0 to 1.60.0.
+
 ### Fixed
 
 - `just linux-apt` no longer stops at a package's configuration question: a package not configured before takes its own default.

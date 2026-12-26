@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Bump `just` from 1.59.0 to 1.60.0.
+- Bump `roborev` from 0.78.0 to 0.80.0, `ruff` from 0.17.7 to 0.17.8 and `ty` from 1.4.0 to 1.5.0. `roborev` 0.80.0 migrates the shared review database, so move every checkout's pin together. `.githooks/pre-push` carries the hook block 0.80.0 installs, so `just setup` leaves it unchanged.
 
 ### Fixed
 

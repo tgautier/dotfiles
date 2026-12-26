@@ -458,7 +458,9 @@ linux-apt:
         exit 0
     fi
     sudo apt-get update
-    sudo apt-get install -y "${packages[@]}"
+    # -y does not answer a package's own configuration questions. Set on the
+    # sudo command, which may drop an exported value.
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
 
 # The private companion's linux-app-install recipe installs or updates the
 # applications only some machines need. Run with no argument it handles all of

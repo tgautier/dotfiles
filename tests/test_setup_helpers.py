@@ -991,7 +991,11 @@ class PrivateLinuxRecipeTests(unittest.TestCase):
         completed = self.run_recipe("linux-apt")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(
-            self.calls(), ["sudo apt-get update", "sudo apt-get install -y pkg-one"]
+            self.calls(),
+            [
+                "sudo apt-get update",
+                "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y pkg-one",
+            ],
         )
 
     def test_linux_apt_skips_an_absent_checkout(self) -> None:

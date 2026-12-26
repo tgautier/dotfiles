@@ -991,7 +991,11 @@ class PrivateLinuxRecipeTests(unittest.TestCase):
         completed = self.run_recipe("linux-apt")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(
-            self.calls(), ["sudo apt-get update", "sudo apt-get install -y pkg-one"]
+            self.calls(),
+            [
+                "sudo apt-get update",
+                "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y pkg-one",
+            ],
         )
 
     def test_linux_apt_skips_an_absent_checkout(self) -> None:
@@ -1207,7 +1211,8 @@ class MiseAndPythonGateTests(unittest.TestCase):
             ["unset", "0", "0", "unset", "unset"],
         )
         # With no global config, the update says so and creates none.
-        self.assertIn("no machine-wide mise tools were updated", completed.stdout)
+        self.assertIn("no machine-wide mise tools were updated", completed.stderr)
+        self.assertIn("just setup", completed.stderr)
         self.assertFalse((self.home / ".config" / "mise").exists())
 
     def test_update_mise_finds_mise_in_local_bin_off_path(self) -> None:
@@ -1314,6 +1319,10 @@ class MiseAndPythonGateTests(unittest.TestCase):
         source = self.checkout / "config" / "mise" / "config.toml"
         (directory / "config.toml").symlink_to(source)
 
+        private = self.root / "companion"
+        private.mkdir()
+        self.environment["DOTFILES_PRIVATE_DIR"] = str(private)
+
         completed = self.run_just("update-mise")
 
         self.assertNotEqual(completed.returncode, 0)
@@ -1321,6 +1330,63 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.assertIn("run just link with the private companion", completed.stderr)
         self.assertEqual(self.calls_made(), [])
         self.assertEqual((directory / "config.toml").readlink(), source)
+
+    def test_update_mise_updates_a_public_only_machine(self) -> None:
+        directory = self.home / ".config" / "mise"
+        directory.mkdir(parents=True)
+        source = self.checkout / "config" / "mise" / "config.toml"
+        (directory / "config.toml").symlink_to(source)
+        self.environment["DOTFILES_PRIVATE_DIR"] = str(self.root / "absent")
+
+        completed = self.run_just("update-mise")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("mise self-update --yes", self.calls_made())
+        # The recipe runs from this repository, not the deployed fixture, so
+        # the deployed pins did not move and the message must say so.
+        self.assertIn("only this checkout's pins were updated", completed.stderr)
+        self.assertIn(str(source), completed.stderr)
+        self.assertEqual((directory / "config.toml").readlink(), source)
+
+        self.environment["DOTFILES_DIR"] = str(REPOSITORY)
+        (directory / "config.toml").unlink()
+        (directory / "config.toml").symlink_to(
+            REPOSITORY / "config" / "mise" / "config.toml"
+        )
+        completed = self.run_just("update-mise")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("uses the mise tools this checkout pins", completed.stdout)
+
+    def test_deployed_pins_are_installed_when_another_checkout_runs_setup(self) -> None:
+        completed = self.run_just("_mise-deployed-install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls_made(), ["mise install --locked"])
+        deployed = self.checkout / "config" / "mise" / "config.toml"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines(), [f"/ {deployed}"]
+        )
+
+    def test_a_relative_public_checkout_reaches_mise_as_an_absolute_path(self) -> None:
+        # just runs a recipe from the directory of its justfile.
+        self.environment["DOTFILES_DIR"] = os.path.relpath(self.checkout, REPOSITORY)
+
+        completed = self.run_just("_mise-deployed-install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        deployed = self.checkout.resolve() / "config" / "mise" / "config.toml"
+        self.assertEqual(
+            self.configs.read_text(encoding="utf-8").splitlines(), [f"/ {deployed}"]
+        )
+
+    def test_deployed_pins_are_not_installed_twice(self) -> None:
+        self.environment["DOTFILES_DIR"] = str(REPOSITORY)
+
+        completed = self.run_just("_mise-deployed-install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(self.calls_made(), [])
 
     def test_lint_python_formats_lints_and_type_checks_every_listed_file(self) -> None:
         listed = " ".join(justfile_python_files())
@@ -1489,7 +1555,16 @@ class MiseGlobalOwnerTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout, "private\n")
 
-    def test_a_link_into_this_checkout_is_refused(self) -> None:
+    def test_a_public_link_without_the_companion_is_owned_publicly(self) -> None:
+        self.link_config(self.public / "config.toml")
+
+        completed = self.owner()
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "public\n")
+
+    def test_a_public_link_beside_the_companion_is_refused(self) -> None:
+        (self.root / "absent-private").mkdir()
         self.link_config(self.public / "config.toml")
 
         completed = self.owner()
@@ -1499,7 +1574,18 @@ class MiseGlobalOwnerTests(unittest.TestCase):
         self.assertIn("links into this checkout", completed.stderr)
         self.assertIn("remove the links in ~/.config/mise", completed.stderr)
 
-    def test_a_directory_link_into_this_checkout_is_refused(self) -> None:
+    def test_a_link_into_another_running_checkout_is_refused(self) -> None:
+        # A linked worktree runs the recipe but is not the deployed checkout,
+        # and its files go away with it.
+        self.link_config(REPOSITORY / "config" / "mise" / "config.toml")
+
+        completed = self.owner()
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("links into this checkout", completed.stderr)
+
+    def test_a_directory_link_beside_the_companion_is_refused(self) -> None:
+        (self.root / "absent-private").mkdir()
         # ~/.config/mise itself is the link, so config.toml is a regular file
         # in the linked directory: the check must not require a file link.
         self.target.parent.mkdir(parents=True)
@@ -1527,7 +1613,7 @@ class MiseGlobalOwnerTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout, "private\n")
 
-    def test_a_link_into_this_checkout_by_another_path_is_refused(self) -> None:
+    def test_a_public_link_by_another_path_is_owned_publicly(self) -> None:
         # The same file through a directory symlink, as a ~/Workspace link to
         # ~/workspace spells it: the check compares files, not path strings.
         alias = self.root / "alias"
@@ -1536,8 +1622,8 @@ class MiseGlobalOwnerTests(unittest.TestCase):
 
         completed = self.owner()
 
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("links into this checkout", completed.stderr)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "public\n")
 
     def test_a_dangling_link_is_refused(self) -> None:
         self.link_config(self.root / "gone" / "config.toml")
@@ -1560,6 +1646,438 @@ class MiseGlobalOwnerTests(unittest.TestCase):
                 self.assertNotEqual(completed.returncode, 0)
                 self.assertEqual(completed.stdout, "")
                 self.assertIn(f"{linked} is a dangling link", completed.stderr)
+
+
+class MiseGlobalLinkTests(unittest.TestCase):
+    """Pin how setup gives a public-only machine the config a new shell reads."""
+
+    NAMES = ("mise.lock", ".mise", "config.toml")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        just = Path(os.environ.get("JUST", ""))
+        if not just.is_absolute() or not os.access(just, os.X_OK):
+            raise RuntimeError(
+                "JUST must name the running just executable; run `just test-setup-helpers`"
+            )
+        cls.just = just
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.public = self.fill(self.root / "public" / "config" / "mise")
+        self.private = self.root / "private"
+        self.target = self.home / ".config" / "mise"
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        self.environment["HOME"] = str(self.home)
+        self.environment["DOTFILES_DIR"] = str(self.root / "public")
+        self.environment["DOTFILES_PRIVATE_DIR"] = str(self.private)
+
+    @staticmethod
+    def fill(directory: Path) -> Path:
+        (directory / ".mise").mkdir(parents=True)
+        for name in ("mise.lock", "config.toml"):
+            (directory / name).write_text("", encoding="utf-8")
+        return directory
+
+    def run_recipe(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self.just), "--justfile", str(REPOSITORY / "Justfile"), *arguments],
+            env=self.environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    def link(self, action: str) -> subprocess.CompletedProcess[str]:
+        return self.run_recipe("_mise-global-link", action)
+
+    def test_install_links_every_entry_and_a_rerun_changes_nothing(self) -> None:
+        completed = self.link("install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            {name: str((self.target / name).readlink()) for name in self.NAMES},
+            {name: str(self.public / name) for name in self.NAMES},
+        )
+        before = {name: (self.target / name).lstat().st_ino for name in self.NAMES}
+
+        completed = self.link("install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        self.assertEqual(
+            {name: (self.target / name).lstat().st_ino for name in self.NAMES}, before
+        )
+        self.assertEqual(self.run_recipe("_mise-global-owner").stdout, "public\n")
+
+    def test_install_completes_an_interrupted_run(self) -> None:
+        self.target.mkdir(parents=True)
+        (self.target / "mise.lock").symlink_to(self.public / "mise.lock")
+
+        completed = self.link("install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(
+            (self.target / "config.toml").samefile(self.public / "config.toml")
+        )
+
+    def test_check_creates_nothing(self) -> None:
+        completed = self.link("check")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse((self.home / ".config").exists())
+
+    def test_a_hand_made_config_is_refused_and_kept(self) -> None:
+        # What `mise use -g` writes. With the companion, its installer would
+        # refuse it later, with its output withheld.
+        self.target.mkdir(parents=True)
+        config = self.target / "config.toml"
+        config.write_text('[tools]\njust = "1"\n', encoding="utf-8")
+        for companion in (False, True):
+            if companion:
+                self.fill(self.private / "config" / "mise")
+            for action in ("check", "install"):
+                with self.subTest(companion=companion, action=action):
+                    completed = self.link(action)
+
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn(f"mv {config} {config}.bak\n", completed.stderr)
+                    self.assertEqual(
+                        config.read_text(encoding="utf-8"), '[tools]\njust = "1"\n'
+                    )
+                    self.assertEqual(list(self.target.iterdir()), [config])
+
+    def test_the_remedy_never_names_a_taken_path(self) -> None:
+        # mv would nest a second .mise inside the .mise.bak of the first try.
+        entry = self.target / ".mise"
+        entry.mkdir(parents=True)
+        (self.target / ".mise.bak").mkdir()
+
+        completed = self.link("check")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(f"mv {entry} {entry}.bak.bak\n", completed.stderr)
+
+    def test_a_link_to_an_unrelated_config_is_refused(self) -> None:
+        other = self.root / "other.toml"
+        other.write_text("", encoding="utf-8")
+        self.target.mkdir(parents=True)
+        (self.target / "config.toml").symlink_to(other)
+
+        completed = self.link("check")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("Move it aside", completed.stderr)
+
+    def test_dangling_links_are_refused(self) -> None:
+        self.target.mkdir(parents=True)
+        (self.target / "config.toml").symlink_to(self.root / "gone")
+        self.assertNotEqual(self.link("check").returncode, 0)
+
+        shutil.rmtree(self.target)
+        self.target.symlink_to(self.root / "gone")
+        completed = self.link("install")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("is a dangling link", completed.stderr)
+
+    def test_the_companion_keeps_its_links_and_links_its_own(self) -> None:
+        private = self.fill(self.private / "config" / "mise")
+
+        completed = self.link("install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse(self.target.exists())
+
+        # Its own links pass, and so do public ones its installer takes over.
+        for source in (private, self.public):
+            with self.subTest(source=source):
+                self.link_all(source)
+                self.assertEqual(self.link("check").returncode, 0)
+
+        # It takes over a dangling link only when that names the public copy.
+        self.link_all(self.root / "moved")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("Move it aside", completed.stderr)
+
+        shutil.rmtree(self.public)
+        self.link_all(self.public)
+        self.assertEqual(self.link("check").returncode, 0)
+
+    def link_all(self, source: Path) -> None:
+        shutil.rmtree(self.target, ignore_errors=True)
+        self.target.mkdir(parents=True)
+        for name in self.NAMES:
+            (self.target / name).symlink_to(source / name)
+
+    def test_a_parent_that_is_not_a_directory_is_refused(self) -> None:
+        plain = self.root / "plain"
+        plain.write_text("", encoding="utf-8")
+        for path in (self.home / ".config", self.target):
+            for linked in (False, True):
+                with self.subTest(path=path, linked=linked):
+                    shutil.rmtree(self.home)
+                    path.parent.mkdir(parents=True)
+                    if linked:
+                        path.symlink_to(plain)
+                    else:
+                        path.write_text("", encoding="utf-8")
+
+                    completed = self.link("check")
+
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn(f"mv {path} {path}.bak\n", completed.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_a_closed_directory_is_refused_unless_nothing_is_missing(self) -> None:
+        self.target.mkdir(parents=True)
+        self.addCleanup(self.target.chmod, 0o755)
+        # A hand-made config it cannot see must not read as missing.
+        (self.target / "config.toml").write_text("", encoding="utf-8")
+        self.target.chmod(0o600)
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(f"cannot search {self.target}", completed.stderr)
+
+        self.target.chmod(0o755)
+        (self.target / "config.toml").unlink()
+        self.target.chmod(0o555)
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(f"cannot change links in {self.target}", completed.stderr)
+
+        self.target.chmod(0o755)
+        self.assertEqual(self.link("install").returncode, 0)
+        self.target.chmod(0o555)
+        self.assertEqual(self.link("install").returncode, 0)
+
+    def test_a_symlinked_workspace_still_recognises_its_dangling_links(self) -> None:
+        workspace = self.root / "workspace"
+        workspace.symlink_to(self.root)
+        self.environment["DOTFILES_DIR"] = str(workspace / "public")
+        self.assertEqual(self.link("install").returncode, 0)
+        self.assertEqual(
+            (self.target / "config.toml").readlink(), self.public / "config.toml"
+        )
+        self.fill(self.private / "config" / "mise")
+        for gone in (self.public, self.public.parents[1]):
+            with self.subTest(gone=gone.name):
+                shutil.rmtree(gone)
+                completed = self.link("check")
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+
+        # A dangling link to anywhere else is still not setup's own.
+        (self.target / "config.toml").unlink()
+        (self.target / "config.toml").symlink_to(workspace / "other" / "config.toml")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("did not create", completed.stderr)
+
+    def test_a_relative_public_checkout_still_recognises_its_dangling_links(
+        self,
+    ) -> None:
+        # just runs a recipe from the directory of its justfile.
+        relative = os.path.relpath(self.public.parents[1], REPOSITORY)
+        self.environment["DOTFILES_DIR"] = relative
+        self.assertEqual(self.link("install").returncode, 0)
+        self.fill(self.private / "config" / "mise")
+        for gone in (self.public, self.public.parents[1]):
+            with self.subTest(gone=gone.name):
+                shutil.rmtree(gone)
+                completed = self.link("check")
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+
+        # The same words in a link are relative to the link, so they name
+        # something else.
+        for name in self.NAMES:
+            (self.target / name).unlink()
+            (self.target / name).symlink_to(f"{relative}/config/mise/{name}")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("did not create", completed.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_a_read_only_directory_is_refused_when_the_companion_takes_over(
+        self,
+    ) -> None:
+        private = self.fill(self.private / "config" / "mise")
+        self.addCleanup(self.target.chmod, 0o755)
+        for source, accepted in ((self.public, False), (private, True)):
+            with self.subTest(source=source):
+                if self.target.exists():
+                    self.target.chmod(0o755)
+                self.link_all(source)
+                self.target.chmod(0o555)
+
+                completed = self.link("check")
+
+                self.assertEqual(completed.returncode == 0, accepted, completed.stderr)
+                if not accepted:
+                    self.assertIn(
+                        f"cannot change links in {self.target}", completed.stderr
+                    )
+
+    def test_an_incomplete_public_checkout_is_refused_before_linking(self) -> None:
+        for name in self.NAMES:
+            source = self.public / name
+            moved = self.root / "moved-source"
+            source.rename(moved)
+            for action in ("check", "install"):
+                with self.subTest(name=name, action=action):
+                    completed = self.link(action)
+
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn(f"{source} is missing", completed.stderr)
+                    self.assertFalse(self.target.exists())
+            moved.rename(source)
+
+        # The companion links its own copy, so the public one does not matter.
+        self.fill(self.private / "config" / "mise")
+        (self.public / "mise.lock").unlink()
+        self.assertEqual(self.link("check").returncode, 0)
+
+    def test_a_linked_parent_is_refused_only_beside_the_companion(self) -> None:
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        self.target.parent.mkdir()
+        self.target.symlink_to(elsewhere)
+        self.assertEqual(self.link("check").returncode, 0)
+
+        self.fill(self.private / "config" / "mise")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("replace it with a real directory", completed.stderr)
+
+    def test_setup_checks_first_and_links_before_reading_the_owner(self) -> None:
+        body = subprocess.run(
+            [
+                str(self.just),
+                "--justfile",
+                str(REPOSITORY / "Justfile"),
+                "--dry-run",
+                "setup",
+            ],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stderr
+        steps = [
+            body.index("_mise-global-link check"),
+            body.index("mac-app install"),
+            body.index("\njust link\n"),
+            body.index("\njust _mise-global-link install\n"),
+            body.index("mise_owner=$(just _mise-global-owner)"),
+        ]
+        self.assertEqual(steps, sorted(steps))
+
+
+class NewShellCheckTests(unittest.TestCase):
+    """A bootstrap may only report success when a new shell can run just."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve() / "home"
+        shims = self.home / "shims"
+        shims.mkdir(parents=True)
+        self.shim = shims / "just"
+        (self.home / ".zshenv").write_text(
+            "path=(${HOME}/shims /usr/bin /bin)\n", encoding="utf-8"
+        )
+
+    def check(self, shim: str) -> subprocess.CompletedProcess[str]:
+        self.shim.write_text(shim, encoding="utf-8")
+        self.shim.chmod(0o755)
+        return subprocess.run(
+            [
+                os.environ["JUST"],
+                "--justfile",
+                str(REPOSITORY / "Justfile"),
+                "_new-shell-check",
+            ],
+            env=dict(os.environ, HOME=str(self.home)),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    def test_a_shell_that_runs_just_passes(self) -> None:
+        completed = self.check("#!/bin/sh\nexit 0\n")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_a_shim_without_a_version_fails_though_the_caller_has_just(self) -> None:
+        completed = self.check("#!/bin/sh\necho 'No version is set' >&2\nexit 1\n")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("a new shell cannot run just", completed.stderr)
+        self.assertIn("No version is set", completed.stderr)
+
+
+class CompanionSetupTests(unittest.TestCase):
+    """Pin when the bootstraps hand over to the companion's own setup."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.private = Path(temporary.name).resolve() / "private"
+
+    def run_recipe(self) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                os.environ["JUST"],
+                "--justfile",
+                str(REPOSITORY / "Justfile"),
+                "_companion-setup",
+            ],
+            env=dict(os.environ, DOTFILES_PRIVATE_DIR=str(self.private)),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    def write_justfile(self, text: str) -> None:
+        self.private.mkdir(exist_ok=True)
+        (self.private / "justfile").write_text(text, encoding="utf-8")
+
+    def test_without_the_companion_it_skips(self) -> None:
+        completed = self.run_recipe()
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("nothing to prepare", completed.stdout)
+
+    def test_it_runs_the_companion_setup_and_keeps_its_status(self) -> None:
+        self.write_justfile("setup:\n    @echo prepared\n    @exit 3\n")
+
+        completed = self.run_recipe()
+
+        self.assertEqual(completed.returncode, 3, completed.stderr)
+        self.assertIn("prepared", completed.stdout)
+
+    def test_a_companion_without_a_justfile_or_the_recipe_fails(self) -> None:
+        self.private.mkdir()
+        self.assertIn("has no justfile", self.run_recipe().stderr)
+
+        self.write_justfile("other:\n    @true\n")
+        completed = self.run_recipe()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("has no setup recipe", completed.stderr)
 
 
 def readme_script_tables() -> list[list[str]]:
@@ -1968,7 +2486,10 @@ class BootstrapUbuntuTests(unittest.TestCase):
             ),
             fake_bin / "sudo": logged,
             fake_bin / "apt-get": logged,
-            fake_bin / "just": ('#!/bin/sh\nprintf "just %s\\n" "$3" >> "$CALL_LOG"\n'),
+            fake_bin / "just": (
+                '#!/bin/sh\nprintf "just %s\\n" "$3" >> "$CALL_LOG"\n'
+                '[ "$3" != "${FAKE_FAILING_RECIPE:-}" ]\n'
+            ),
             # Only `clone` reaches the network, so record what would carry it.
             fake_bin / "git": (
                 "#!/bin/sh\n"
@@ -2080,7 +2601,16 @@ class BootstrapUbuntuTests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assert_shared_steps()
-        self.assertEqual(self.recipes(), ["linux-apt", "setup", "linux-system"])
+        self.assertEqual(
+            self.recipes(),
+            [
+                "linux-apt",
+                "setup",
+                "_companion-setup",
+                "linux-system",
+                "_new-shell-check",
+            ],
+        )
         self.assertNotIn("Windows browser", completed.stdout)
         self.assertNotIn("sudo apt-get upgrade -y", self.calls())
         self.assertEqual(
@@ -2098,6 +2628,7 @@ class BootstrapUbuntuTests(unittest.TestCase):
             self.calls("git clone"),
             [f"git clone {self.REMOTE} via agent {self.agent}"],
         )
+        self.assertEqual(self.private.stat().st_mode & 0o777, 0o700)
 
     def test_wsl_without_the_companion_skips_the_native_only_steps(self) -> None:
         completed = self.bootstrap(self.WSL)
@@ -2105,7 +2636,15 @@ class BootstrapUbuntuTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assert_shared_steps()
         self.assertEqual(
-            self.recipes(), ["wsl-github-ssh", "linux-apt", "setup", "linux-git"]
+            self.recipes(),
+            [
+                "wsl-github-ssh",
+                "linux-apt",
+                "setup",
+                "_companion-setup",
+                "linux-git",
+                "_new-shell-check",
+            ],
         )
         self.assertEqual(
             self.calls("sudo apt-get")[:2],
@@ -2129,10 +2668,18 @@ class BootstrapUbuntuTests(unittest.TestCase):
                 f"git clone {self.REMOTE} via {self.windows_ssh / 'ssh.exe'}",
                 "just linux-apt",
                 "just setup",
+                "just _companion-setup",
                 "just linux-git",
                 "just winget-import",
+                "just _new-shell-check",
             ],
         )
+
+    def test_done_is_not_reported_when_a_new_shell_has_no_just(self) -> None:
+        completed = self.bootstrap(self.WSL, FAKE_FAILING_RECIPE="_new-shell-check")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertNotIn("Done.", completed.stdout)
 
     def test_wsl_generates_the_locale_only_when_it_is_missing(self) -> None:
         completed = self.bootstrap(self.WSL)

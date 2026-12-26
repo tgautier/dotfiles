@@ -371,7 +371,9 @@ class CompanionCaseTests(unittest.TestCase):
     def test_the_matrix_runs_public_only_then_each_companion_case(self) -> None:
         public, private = Path("/public"), Path("/private")
         calls: list[
-            tuple[Path | None, str | None, tuple[str, ...], tuple[str, ...] | None]
+            tuple[
+                Path | None, str | None, tuple[str, ...], tuple[str, ...] | None, bool
+            ]
         ] = []
 
         def record(
@@ -381,6 +383,7 @@ class CompanionCaseTests(unittest.TestCase):
             case: str | None,
             native_tools: tuple[str, ...] | list[str] = (),
             stub_tools: tuple[str, ...] | list[str] | None = None,
+            public_first: bool = False,
         ) -> None:
             calls.append(
                 (
@@ -388,6 +391,7 @@ class CompanionCaseTests(unittest.TestCase):
                     case,
                     tuple(native_tools),
                     None if stub_tools is None else tuple(stub_tools),
+                    public_first,
                 )
             )
 
@@ -407,9 +411,10 @@ class CompanionCaseTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                (None, None, (), ("tool-x",)),
-                (private, "a", ("tool-x",), None),
-                (private, "b", ("tool-x",), None),
+                (None, None, (), ("tool-x",), False),
+                (private, "a", ("tool-x",), None, False),
+                (private, "b", ("tool-x",), None, False),
+                (private, "a", ("tool-x",), None, True),
             ],
         )
 
@@ -761,20 +766,64 @@ class MiseGlobalTests(unittest.TestCase):
         self.config = self.home / ".config/mise/config.toml"
         self.config.parent.mkdir(parents=True)
         self.elsewhere = root / "private-config.toml"
+        self.private = root / "private"
 
     def test_a_usable_companion_config_is_owned(self) -> None:
-        self.elsewhere.write_text("[tools]\n", encoding="utf-8")
-        self.config.symlink_to(self.elsewhere)
+        source = self.private / "config/mise"
+        (source / ".mise").mkdir(parents=True)
+        for name in ("mise.lock", "config.toml"):
+            (source / name).write_text("", encoding="utf-8")
+        for name in acceptance.MISE_GLOBAL_NAMES:
+            (self.config.parent / name).symlink_to(source / name)
 
-        self.assertTrue(acceptance.verify_mise_global(self.home, {self.config}))
+        self.assertTrue(
+            acceptance.verify_mise_global(self.home, {self.config}, self.private)
+        )
+
+        # A takeover that moved only some of the links is not one.
+        self.elsewhere.write_text("", encoding="utf-8")
+        for name in acceptance.MISE_GLOBAL_NAMES:
+            with self.subTest(name=name):
+                link = self.config.parent / name
+                link.unlink()
+                link.symlink_to(self.elsewhere)
+                with self.assertRaisesRegex(acceptance.AcceptanceError, "own copy"):
+                    acceptance.verify_mise_global(
+                        self.home, {self.config}, self.private
+                    )
+                link.unlink()
+                link.symlink_to(source / name)
+
+    def test_a_public_only_setup_must_link_every_entry(self) -> None:
+        public = self.elsewhere.parent / "public"
+        source = public / "config/mise"
+        (source / ".mise").mkdir(parents=True)
+        for name in ("mise.lock", "config.toml"):
+            (source / name).write_text("", encoding="utf-8")
+        links = {self.config.parent / name for name in acceptance.MISE_GLOBAL_NAMES}
+        for link in links - {self.config}:
+            link.symlink_to(source / link.name)
+
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "did not link"):
+            acceptance.verify_public_mise_links(public, self.home)
+
+        # A link that resolves elsewhere is no better than a missing one.
+        self.elsewhere.write_text("", encoding="utf-8")
+        self.config.symlink_to(self.elsewhere)
+        with self.assertRaisesRegex(acceptance.AcceptanceError, "did not link"):
+            acceptance.verify_public_mise_links(public, self.home)
+
+        self.config.unlink()
+        self.config.symlink_to(source / "config.toml")
+        self.assertEqual(acceptance.verify_public_mise_links(public, self.home), links)
 
     def test_no_global_config_is_not_owned(self) -> None:
-        self.assertFalse(acceptance.verify_mise_global(self.home, set()))
+        self.assertFalse(acceptance.verify_mise_global(self.home, set(), self.private))
 
     def test_a_dangling_companion_config_fails(self) -> None:
         self.config.symlink_to(self.elsewhere)
         with self.assertRaisesRegex(acceptance.AcceptanceError, "unusable") as raised:
-            acceptance.verify_mise_global(self.home, {self.config})
+            acceptance.verify_mise_global(self.home, {self.config}, self.private)
 
         self.assertNotIn(str(self.home), str(raised.exception))
 
@@ -783,12 +832,12 @@ class MiseGlobalTests(unittest.TestCase):
         self.elsewhere.write_text("[tools]\n", encoding="utf-8")
         self.config.symlink_to(self.elsewhere)
         with self.assertRaisesRegex(acceptance.AcceptanceError, "does not own"):
-            acceptance.verify_mise_global(self.home, set())
+            acceptance.verify_mise_global(self.home, set(), self.private)
 
     def test_an_unowned_dangling_link_fails(self) -> None:
         self.config.symlink_to(self.elsewhere)
         with self.assertRaisesRegex(acceptance.AcceptanceError, "does not own"):
-            acceptance.verify_mise_global(self.home, set())
+            acceptance.verify_mise_global(self.home, set(), self.private)
 
 
 class PinnedInterpreterTests(unittest.TestCase):

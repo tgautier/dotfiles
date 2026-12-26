@@ -80,10 +80,12 @@ wait_for_agent() {
 if [[ -n "$private_remote" && ! -d "$private_dir/.git" ]]; then
     wait_for_agent
     # zshenv is not deployed yet, so point this clone at the 1Password agent.
-    SSH_AUTH_SOCK="$agent_sock" git clone "$private_remote" "$private_dir"
+    # The umask keeps the private files unreadable to other users.
+    (umask 077 && SSH_AUTH_SOCK="$agent_sock" git clone "$private_remote" "$private_dir")
 fi
 
 just --justfile "$public_dir/Justfile" setup
+just --justfile "$public_dir/Justfile" _companion-setup
 
 # gh signs in through the browser; the SSH key already lives in 1Password.
 gh auth status --hostname github.com >/dev/null 2>&1 ||
@@ -94,5 +96,8 @@ if [[ "$origin" =~ ^https://github\.com/(.+)$ ]]; then
     wait_for_agent
     git -C "$public_dir" remote set-url origin "git@github.com:${BASH_REMATCH[1]}"
 fi
+
+# This script's own PATH holds the tools, so ask a shell that lacks it.
+just --justfile "$public_dir/Justfile" _new-shell-check
 
 echo "Done. Open a new terminal to load the deployed shell."

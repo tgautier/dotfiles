@@ -458,7 +458,9 @@ linux-apt:
         exit 0
     fi
     sudo apt-get update
-    sudo apt-get install -y "${packages[@]}"
+    # -y does not answer a package's own configuration questions. Set on the
+    # sudo command, which may drop an exported value.
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
 
 # The private companion's linux-app-install recipe installs or updates the
 # applications only some machines need. Run with no argument it handles all of
@@ -598,6 +600,62 @@ native action:
     fi
     exec {{ quote(just_executable()) }} --justfile "$justfile" "native-$action"
 
+# Run the private companion's own `setup`, which prepares its checkout (test
+# environment, Git hooks), for the bootstrap scripts. It installs packages from
+# the network, so `just setup` leaves it out. Skips and fails as `native` does.
+[private]
+_companion-setup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    private={{ quote(private_dir) }}
+    # A trailing slash on a dangling link makes it read as absent, so drop it.
+    while [[ "$private" == */ && "$private" != / ]]; do
+        private=${private%/}
+    done
+    if ! state=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _path-state "$private"); then
+        echo "companion-setup: cannot tell whether the private companion exists at $private" >&2
+        exit 1
+    fi
+    if [[ "$state" == absent ]]; then
+        echo "companion-setup: no private companion at $private; nothing to prepare"
+        exit 0
+    fi
+    justfile="$private/justfile"
+    if [[ ! -f "$justfile" ]]; then
+        echo "companion-setup: the private companion at $private has no justfile; check out its current main" >&2
+        exit 1
+    fi
+    if ! recipes=$({{ quote(just_executable()) }} --justfile "$justfile" --summary); then
+        echo "companion-setup: cannot list the recipes in $justfile" >&2
+        exit 1
+    fi
+    if [[ " $recipes " != *" setup "* ]]; then
+        echo "companion-setup: $justfile has no setup recipe; update the private checkout" >&2
+        exit 1
+    fi
+    exec {{ quote(just_executable()) }} --justfile "$justfile" setup
+
+# Prove that a new login shell can run the pinned tools, for the bootstrap
+# scripts to end with. env -i drops the PATH the bootstrap built for itself,
+# which would hide a shell that finds only mise's shims and no version for
+# them. It runs from HOME, where no project config can supply one.
+[private]
+_new-shell-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! zsh_bin=$(command -v zsh); then
+        echo "new-shell-check: zsh is not installed" >&2
+        exit 1
+    fi
+    cd "$HOME"
+    if ! output=$(env -i HOME="$HOME" USER="$(id -un)" TERM="${TERM:-dumb}" \
+        PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+        "$zsh_bin" -lc 'just --version' </dev/null 2>&1); then
+        printf 'new-shell-check: a new shell cannot run just:\n%s\n' "$output" >&2
+        exit 1
+    fi
+    echo "new-shell-check: a new shell runs just"
+
 # linux-git runs first: its Ubuntu check must reject an unsupported host before
 # any other dependency changes apt state.
 [doc("Install the native Linux system layer: Git, base apt packages, 1Password, Docker Engine, private apt packages and apps")]
@@ -702,6 +760,10 @@ setup:
     # bin/bootstrap-ubuntu on Linux and WSL, does all of it.
     cd "{{dotfiles_dir}}"
 
+    # 0. Stop before installing anything when a hand-made ~/.config/mise is in
+    #    the way: step 3 could not link the tools a new shell reads.
+    {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-global-link check
+
     # 1. macOS apps, install only (`just update` upgrades). The private
     #    companion owns the Brewfile and its profile; `mac-app` skips when the
     #    companion is absent. Linux and WSL have no Homebrew: apt owns the
@@ -740,16 +802,21 @@ setup:
     #    the recipe body, and chezmoi comes from mise in step 2.
     just link
     # Step 2 installed this checkout's pins, which only its recipes read. A
-    #    new shell reads the global config, which the private companion's
-    #    installer links during `just link`: install its pins too. The
+    #    new shell reads the global config. The private companion's installer
+    #    links it during `just link`, so install its pins too; without the
+    #    companion, link the deployed public checkout's. The
     #    assignment keeps a failing owner check fatal: inside [[ ]] its status
     #    would be ignored.
+    just _mise-global-link install
     mise_owner=$(just _mise-global-owner)
-    if [[ "$mise_owner" == private ]]; then
-        just _mise-private mise-install
-    else
-        echo "setup: ~/.config/mise/config.toml is not the private companion's; no machine-wide mise tools were installed"
-    fi
+    case "$mise_owner" in
+        private) just _mise-private mise-install ;;
+        public) just _mise-deployed-install ;;
+        *)
+            echo "setup: the private companion did not link ~/.config/mise/config.toml, so a new shell would find no mise tools; update the private checkout" >&2
+            exit 1
+            ;;
+    esac
 
     # 4. Git hooks + review tooling.
     just git-hooks
@@ -763,14 +830,162 @@ setup:
     #    skips off macOS and when the companion is absent.
     just mac-app default-editor
 
+# Link ~/.config/mise/{mise.lock,.mise,config.toml}, the global config a new
+# shell reads, to the deployed public checkout's config/mise on a machine
+# without the private companion. Where the companion checkout exists, its own
+# installer links them during `just link` (and takes over the links made here),
+# so `install` leaves them alone. `check` changes nothing. Both refuse, naming
+# each entry, a file or link that neither checkout owns, such as the
+# config.toml `mise use -g` writes: linking would lose it, and leaving it would
+# hide the pinned tools. The config comes last, so an interrupted run never
+# leaves a config without its lock.
+[no-exit-message]
+[private]
+_mise-global-link action:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    action={{ quote(action) }}
+    case "$action" in
+        check | install) ;;
+        *)
+            echo "mise: the action must be check or install, got '$action'" >&2
+            exit 1
+            ;;
+    esac
+    directory="$HOME/.config/mise"
+    public_source={{ quote(public_dir / "config/mise") }}
+    private={{ quote(private_dir) }}
+    # A trailing slash on a dangling link makes it read as absent, so drop it.
+    while [[ "$private" == */ && "$private" != / ]]; do
+        private=${private%/}
+    done
+    if ! companion=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _path-state "$private"); then
+        echo "mise: cannot tell whether the private companion exists at $private" >&2
+        exit 1
+    fi
+    # A name still free: mv would put .mise inside an earlier .mise.bak.
+    print_move_aside() {
+        local aside="$1.bak"
+        while [[ -e "$aside" || -L "$aside" ]]; do aside+=.bak; done
+        printf '  mv %q %q\n' "$1" "$aside" >&2
+    }
+    for path in "$HOME/.config" "$directory"; do
+        if [[ -L "$path" && ! -e "$path" ]]; then
+            echo "mise: $path is a dangling link; repair or remove it, then rerun" >&2
+            exit 1
+        elif [[ -e "$path" && ! -d "$path" ]]; then
+            echo "mise: $path is not a directory. Move it aside, then rerun:" >&2
+            print_move_aside "$path"
+            exit 1
+        elif [[ -d "$path" && ! -x "$path" ]]; then
+            # Its entries would all read as missing.
+            echo "mise: cannot search $path; restore its permissions, then rerun" >&2
+            exit 1
+        elif [[ -L "$path" && "$companion" == present ]]; then
+            echo "mise: $path is a link, which the private companion's installer refuses; replace it with a real directory, then rerun" >&2
+            exit 1
+        fi
+    done
+    # The spellings of the public copy the companion's installer takes over,
+    # even when that copy is gone: resolve the nearest directory still there.
+    existing="$public_source"
+    gone=""
+    while [[ ! -d "$existing" ]]; do
+        gone="/${existing##*/}$gone"
+        existing=$(dirname "$existing")
+    done
+    public_physical=$(cd "$existing" && pwd -P)$gone
+    missing=()
+    blocked=()
+    # Public links the companion's installer will replace.
+    taken_over=0
+    for name in mise.lock .mise config.toml; do
+        entry="$directory/$name"
+        if [[ "$entry" -ef "$private/config/mise/$name" ]]; then
+            continue
+        elif [[ "$entry" -ef "$public_source/$name" ]]; then
+            [[ "$companion" == absent ]] || taken_over=1
+        elif [[ ! -e "$entry" && ! -L "$entry" ]]; then
+            missing+=("$name")
+        elif [[ "$companion" == present && ! -e "$entry" ]] &&
+            target=$(readlink "$entry") &&
+            [[ "$target" == "$public_source/$name" || "$target" == "$public_physical/$name" ]]; then
+            taken_over=1
+        else
+            blocked+=("$entry")
+        fi
+    done
+    if (( ${#blocked[@]} > 0 )); then
+        echo "mise: setup manages ~/.config/mise, but did not create what is there now. Move it aside, then rerun:" >&2
+        for entry in "${blocked[@]}"; do
+            print_move_aside "$entry"
+        done
+        exit 1
+    fi
+    if (( ${#missing[@]} > 0 || taken_over )); then
+        parent="$directory"
+        while [[ ! -d "$parent" ]]; do parent=$(dirname "$parent"); done
+        if [[ ! -w "$parent" ]]; then
+            echo "mise: cannot change links in $parent; make it writable, then rerun" >&2
+            exit 1
+        fi
+    fi
+    if [[ "$companion" == present ]] || (( ${#missing[@]} == 0 )); then
+        exit 0
+    fi
+    # Before any link: a config without its lock would block the next run.
+    for name in mise.lock .mise config.toml; do
+        if [[ ! -e "$public_source/$name" ]]; then
+            echo "mise: $public_source/$name is missing; restore the public checkout, then rerun" >&2
+            exit 1
+        fi
+    done
+    if [[ "$action" == check ]]; then
+        exit 0
+    fi
+    if ! source_dir=$(cd "$public_source" && pwd -P); then
+        echo "mise: no config/mise in the public checkout at $public_source" >&2
+        exit 1
+    fi
+    mkdir -p "$directory"
+    for name in "${missing[@]}"; do
+        ln -s "$source_dir/$name" "$directory/$name"
+    done
+    for name in mise.lock .mise config.toml; do
+        if [[ ! "$directory/$name" -ef "$public_source/$name" ]]; then
+            echo "mise: $directory/$name does not resolve to $public_source/$name" >&2
+            exit 1
+        fi
+    done
+    echo "mise: linked ~/.config/mise to $source_dir"
+
+# Install the pins of the deployed public checkout, which a new shell uses on a
+# machine without the private companion. Setup installed the pins of the
+# checkout running it, which differ in a linked worktree.
+[private]
+_mise-deployed-install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
+    if ! deployed=$(cd {{ quote(public_dir / "config/mise") }} && pwd -P); then
+        echo "mise: no config/mise in the public checkout at "{{ quote(public_dir) }} >&2
+        exit 1
+    fi
+    deployed+=/config.toml
+    if [[ ! "$deployed" -ef {{ quote(dotfiles_dir / "config/mise/config.toml") }} ]]; then
+        (cd / && MISE_GLOBAL_CONFIG_FILE="$deployed" "$mise_bin" install --locked)
+    fi
+    echo "setup: a new shell uses the mise tools pinned in $deployed"
+
 # Print who owns the global mise config: `private` when
 # ~/.config/mise/config.toml is a link resolving to the private companion's
-# config/mise/config.toml, else `none`, which covers no config yet and a
-# config someone else provides. Two states fail instead: a link that resolves
-# nowhere, whose owner cannot be told, and a link into the config/mise of the
-# public checkout `just link` deploys or of the checkout running this recipe,
-# which now pin only this repository's tools. The private companion's
-# installer, which `just link` runs, moves such links.
+# config/mise/config.toml, `public` when it resolves to the deployed public
+# checkout's on a machine without the companion, else `none`, which covers no
+# config yet and a config someone else provides. Three states fail instead: a
+# link that resolves nowhere, whose owner cannot be told, a link into the
+# public checkout beside a companion checkout, whose installer moves it during
+# `just link`, and a link into another checkout running this recipe, such as a
+# linked worktree that will be removed.
 [private]
 _mise-global-owner:
     #!/usr/bin/env bash
@@ -790,13 +1005,17 @@ _mise-global-owner:
     done
     # -ef without -L: a link on ~/.config/mise itself leaves config.toml a
     #    regular file inside the linked directory.
+    if [[ "$config" -ef "$public_config" && ! -e "$private_dir" && ! -L "$private_dir" ]]; then
+        echo public
+        exit 0
+    fi
     if [[ "$config" -ef "$public_config" || "$config" -ef "$running_config" ]]; then
         # Name the link to remove: ~/.config/mise itself, or the files in it.
         link_hint="the links in ~/.config/mise"
         if [[ -L "$HOME/.config/mise" ]]; then
             link_hint="the ~/.config/mise link"
         fi
-        echo "mise: $config links into this checkout, which pins only its own tools; run just link with the private companion at $private_dir, or remove $link_hint" >&2
+        echo "mise: $config links into this checkout, but the private companion or the deployed checkout should own it; run just link with the private companion at $private_dir, or remove $link_hint and run just setup" >&2
         exit 1
     fi
     if [[ "$config" -ef "$private_config" ]]; then
@@ -1121,9 +1340,10 @@ dotfiles_dir := parent_directory(canonicalize(justfile()))
 # DOTFILES_DIR / DOTFILES_PRIVATE_DIR are the shared contract with the stale
 # symlink scanner (_scan-stale-symlinks).
 # An empty value means the default, as in
-# tests/private_chezmoi_bridge.py, never the current directory.
-public_dir := if env("DOTFILES_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles" } else { env("DOTFILES_DIR", "") }
-private_dir := if env("DOTFILES_PRIVATE_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles-private" } else { env("DOTFILES_PRIVATE_DIR", "") }
+# tests/private_chezmoi_bridge.py, never the current directory. A relative one
+# becomes absolute here, so links and other tools never get a relative path.
+public_dir := if env("DOTFILES_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles" } else if env("DOTFILES_DIR", "") =~ '^/' { env("DOTFILES_DIR", "") } else { absolute_path(env("DOTFILES_DIR", "")) }
+private_dir := if env("DOTFILES_PRIVATE_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles-private" } else if env("DOTFILES_PRIVATE_DIR", "") =~ '^/' { env("DOTFILES_PRIVATE_DIR", "") } else { absolute_path(env("DOTFILES_PRIVATE_DIR", "")) }
 
 # Install any missing README step 3 packages, then upgrade apt packages, the
 # 1Password and Docker repos included (no-op off Linux). linux-apt-base runs
@@ -1169,10 +1389,11 @@ mise-outdated:
 # config, so a linked worktree would bump against the deployed pins. This
 # checkout's config pins only the tools its recipes run. The pins a new
 # shell reads come from the global config: where the private companion owns
-# it, its mise-update then upgrades, locks and installs them; otherwise they
-# are left alone. The owner is checked first, so a link still into this
-# checkout stops the update before anything changes. The [doc] attribute
-# carries the summary for `just --list`.
+# it, its mise-update then upgrades, locks and installs them; where setup
+# linked it to this checkout, the bump above already covers it; any other
+# config is left alone. The owner is checked first, so a link that should have
+# moved to the companion stops the update before anything changes. The [doc]
+# attribute carries the summary for `just --list`.
 [doc("Update mise and this repository's mise pins except roborev, ruff, and ty, then the private companion's")]
 update-mise:
     #!/usr/bin/env bash
@@ -1184,11 +1405,18 @@ update-mise:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-outdated
     (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock
-    if [[ "$owner" == private ]]; then
-        {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-private mise-update
-    else
-        echo "update-mise: ~/.config/mise/config.toml is not the private companion's; no machine-wide mise tools were updated"
-    fi
+    case "$owner" in
+        private) {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-private mise-update ;;
+        public)
+            deployed={{ quote(public_dir / "config/mise/config.toml") }}
+            if [[ "$config" -ef "$deployed" ]]; then
+                echo "update-mise: a new shell uses the mise tools this checkout pins"
+            else
+                echo "update-mise: only this checkout's pins were updated; a new shell uses those in $deployed. Run 'just update-mise' from that checkout to update them" >&2
+            fi
+            ;;
+        *) echo "update-mise: ~/.config/mise/config.toml is missing or not one setup made; no machine-wide mise tools were updated. Run 'just setup' to link it" >&2 ;;
+    esac
 
 # Refresh this checkout's config/mise/mise.lock for every pinned tool on the
 # platforms lockfile_platforms names in config/mise/config.toml, without

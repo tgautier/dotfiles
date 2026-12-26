@@ -964,7 +964,6 @@ _mise-deployed-install:
     #!/usr/bin/env bash
     set -euo pipefail
     mise_bin=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-bin)
-    # DOTFILES_DIR may be relative, and the install runs from /.
     if ! deployed=$(cd {{ quote(public_dir / "config/mise") }} && pwd -P); then
         echo "mise: no config/mise in the public checkout at "{{ quote(public_dir) }} >&2
         exit 1
@@ -1338,9 +1337,10 @@ dotfiles_dir := parent_directory(canonicalize(justfile()))
 # DOTFILES_DIR / DOTFILES_PRIVATE_DIR are the shared contract with the stale
 # symlink scanner (_scan-stale-symlinks).
 # An empty value means the default, as in
-# tests/private_chezmoi_bridge.py, never the current directory.
-public_dir := if env("DOTFILES_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles" } else { env("DOTFILES_DIR", "") }
-private_dir := if env("DOTFILES_PRIVATE_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles-private" } else { env("DOTFILES_PRIVATE_DIR", "") }
+# tests/private_chezmoi_bridge.py, never the current directory. A relative one
+# becomes absolute here, so links and other tools never get a relative path.
+public_dir := if env("DOTFILES_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles" } else if env("DOTFILES_DIR", "") =~ '^/' { env("DOTFILES_DIR", "") } else { absolute_path(env("DOTFILES_DIR", "")) }
+private_dir := if env("DOTFILES_PRIVATE_DIR", "") == "" { env("HOME") / "Workspace/tgautier/dotfiles-private" } else if env("DOTFILES_PRIVATE_DIR", "") =~ '^/' { env("DOTFILES_PRIVATE_DIR", "") } else { absolute_path(env("DOTFILES_PRIVATE_DIR", "")) }
 
 # Install any missing README step 3 packages, then upgrade apt packages, the
 # 1Password and Docker repos included (no-op off Linux). linux-apt-base runs

@@ -879,7 +879,7 @@ def verify_public_mise_links(public: Path, home: Path) -> set[Path]:
     return links
 
 
-def verify_mise_global(home: Path, owned: set[Path]) -> bool:
+def verify_mise_global(home: Path, owned: set[Path], private: Path) -> bool:
     """Require the global mise config the companion owns, or none at all.
 
     Return whether the companion owns it. A public-only pass is checked by
@@ -896,6 +896,13 @@ def verify_mise_global(home: Path, owned: set[Path]) -> bool:
             usable = False
         if not usable:
             raise AcceptanceError("the companion's global mise config is unusable")
+        for name in MISE_GLOBAL_NAMES:
+            entry = config.parent / name
+            source = private / "config/mise" / name
+            if not entry.exists() or not entry.samefile(source):
+                raise AcceptanceError(
+                    f"~/.config/mise/{name} is not the companion's own copy"
+                )
         return True
     if config.exists() or config.is_symlink():
         raise AcceptanceError(
@@ -991,7 +998,7 @@ def run_case(
                 managed_targets.update(
                     verify_private_targets(private, home, environment)
                 )
-                companion_mise = verify_mise_global(home, managed_targets)
+                companion_mise = verify_mise_global(home, managed_targets, private)
             else:
                 managed_targets.update(verify_public_mise_links(public, home))
             managed_targets.update(fixture_targets)

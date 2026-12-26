@@ -1861,6 +1861,29 @@ class MiseGlobalLinkTests(unittest.TestCase):
         self.target.chmod(0o555)
         self.assertEqual(self.link("install").returncode, 0)
 
+    def test_a_relative_public_checkout_still_recognises_its_dangling_links(
+        self,
+    ) -> None:
+        # just runs a recipe from the directory of its justfile.
+        relative = os.path.relpath(self.public.parents[1], REPOSITORY)
+        self.environment["DOTFILES_DIR"] = relative
+        self.assertEqual(self.link("install").returncode, 0)
+        self.fill(self.private / "config" / "mise")
+        for gone in (self.public, self.public.parents[1]):
+            with self.subTest(gone=gone.name):
+                shutil.rmtree(gone)
+                completed = self.link("check")
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+
+        # The same words in a link are relative to the link, so they name
+        # something else.
+        for name in self.NAMES:
+            (self.target / name).unlink()
+            (self.target / name).symlink_to(f"{relative}/config/mise/{name}")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("did not create", completed.stderr)
+
     @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
     def test_a_read_only_directory_is_refused_when_the_companion_takes_over(
         self,

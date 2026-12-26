@@ -1850,12 +1850,52 @@ class MiseGlobalLinkTests(unittest.TestCase):
         self.target.chmod(0o555)
         completed = self.link("check")
         self.assertNotEqual(completed.returncode, 0)
-        self.assertIn(f"cannot create links in {self.target}", completed.stderr)
+        self.assertIn(f"cannot change links in {self.target}", completed.stderr)
 
         self.target.chmod(0o755)
         self.assertEqual(self.link("install").returncode, 0)
         self.target.chmod(0o555)
         self.assertEqual(self.link("install").returncode, 0)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_a_read_only_directory_is_refused_when_the_companion_takes_over(
+        self,
+    ) -> None:
+        private = self.fill(self.private / "config" / "mise")
+        self.addCleanup(self.target.chmod, 0o755)
+        for source, accepted in ((self.public, False), (private, True)):
+            with self.subTest(source=source):
+                if self.target.exists():
+                    self.target.chmod(0o755)
+                self.link_all(source)
+                self.target.chmod(0o555)
+
+                completed = self.link("check")
+
+                self.assertEqual(completed.returncode == 0, accepted, completed.stderr)
+                if not accepted:
+                    self.assertIn(
+                        f"cannot change links in {self.target}", completed.stderr
+                    )
+
+    def test_an_incomplete_public_checkout_is_refused_before_linking(self) -> None:
+        for name in self.NAMES:
+            source = self.public / name
+            moved = self.root / "moved-source"
+            source.rename(moved)
+            for action in ("check", "install"):
+                with self.subTest(name=name, action=action):
+                    completed = self.link(action)
+
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn(f"{source} is missing", completed.stderr)
+                    self.assertFalse(self.target.exists())
+            moved.rename(source)
+
+        # The companion links its own copy, so the public one does not matter.
+        self.fill(self.private / "config" / "mise")
+        (self.public / "mise.lock").unlink()
+        self.assertEqual(self.link("check").returncode, 0)
 
     def test_a_linked_parent_is_refused_only_beside_the_companion(self) -> None:
         elsewhere = self.root / "elsewhere"

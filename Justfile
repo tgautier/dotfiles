@@ -892,16 +892,20 @@ _mise-global-link action:
     fi
     missing=()
     blocked=()
+    # Public links the companion's installer will replace.
+    taken_over=0
     for name in mise.lock .mise config.toml; do
         entry="$directory/$name"
-        if [[ "$entry" -ef "$public_source/$name" || "$entry" -ef "$private/config/mise/$name" ]]; then
+        if [[ "$entry" -ef "$private/config/mise/$name" ]]; then
             continue
+        elif [[ "$entry" -ef "$public_source/$name" ]]; then
+            [[ "$companion" == absent ]] || taken_over=1
         elif [[ ! -e "$entry" && ! -L "$entry" ]]; then
             missing+=("$name")
         elif [[ "$companion" == present && ! -e "$entry" ]] &&
             target=$(readlink "$entry") &&
             [[ "$target" == "$public_source/$name" || "$target" == "$public_physical/$name" ]]; then
-            continue
+            taken_over=1
         else
             blocked+=("$entry")
         fi
@@ -913,15 +917,25 @@ _mise-global-link action:
         done
         exit 1
     fi
-    if (( ${#missing[@]} > 0 )); then
+    if (( ${#missing[@]} > 0 || taken_over )); then
         parent="$directory"
         while [[ ! -d "$parent" ]]; do parent=$(dirname "$parent"); done
         if [[ ! -w "$parent" ]]; then
-            echo "mise: cannot create links in $parent; make it writable, then rerun" >&2
+            echo "mise: cannot change links in $parent; make it writable, then rerun" >&2
             exit 1
         fi
     fi
-    if [[ "$action" == check || "$companion" == present ]] || (( ${#missing[@]} == 0 )); then
+    if [[ "$companion" == present ]] || (( ${#missing[@]} == 0 )); then
+        exit 0
+    fi
+    # Before any link: a config without its lock would block the next run.
+    for name in mise.lock .mise config.toml; do
+        if [[ ! -e "$public_source/$name" ]]; then
+            echo "mise: $public_source/$name is missing; restore the public checkout, then rerun" >&2
+            exit 1
+        fi
+    done
+    if [[ "$action" == check ]]; then
         exit 0
     fi
     if ! source_dir=$(cd "$public_source" && pwd -P); then

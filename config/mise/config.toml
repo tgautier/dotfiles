@@ -30,11 +30,11 @@ python = "3.15.3"
 # client that finds a daemon of another version restarts it. Keep this pin and
 # every project's roborev pin on the same version, and move them together.
 # `just update` excludes roborev from `mise upgrade --bump` for that reason.
-"github:kenn-io/roborev" = "0.78.0"
+"github:kenn-io/roborev" = "0.80.0"
 # ruff and ty gate this repository's Python (`just lint-python`). ruff.toml's
 # required-version matches the ruff pin, and a new release of either can add
 # findings, so `just update` excludes both from `mise upgrade --bump`; bump
 # them by a deliberate edit that also moves required-version.
-ruff = "0.17.7"
+ruff = "0.17.8"
 shellcheck = "0.12.0"
-ty = "1.4.0"
+ty = "1.5.0"

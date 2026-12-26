@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# roborev pre-push hook v3 - flushes pending post-commit batches before push
+# roborev pre-push hook v4 - flushes pending post-commit batches before push
 _roborev_flush() {
 ROBOREV="/opt/homebrew/bin/roborev"
 if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
 fi
 _roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0

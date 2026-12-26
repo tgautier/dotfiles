@@ -1,7 +1,7 @@
 # Ruff lints and formats this repository's Python. `just lint-python`
 # passes the files explicitly, which is how the extensionless scripts in bin/
 # are checked; `include` keeps discovery away from Python examples in Markdown.
-required-version = "==0.17.7"
+required-version = "==0.17.8"
 # The Python that config/mise/config.toml pins; `just lint-python` fails when
 # the two differ.
 target-version = "py315"

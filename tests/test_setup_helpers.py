@@ -148,7 +148,8 @@ class RoborevInstallHookTests(unittest.TestCase):
         self.tracked = self.hook.read_text(encoding="utf-8")
 
         # Stand-in for `roborev install-hook`: "path" swaps the baked binary
-        # line the way Linux installs do, "block" also bumps the block version.
+        # line the way Linux installs do, "block" also changes the block version,
+        # whatever version is tracked.
         fake = self.fake_bin / "roborev"
         fake.write_text(
             PYTHON_SHEBANG
@@ -166,7 +167,7 @@ class RoborevInstallHookTests(unittest.TestCase):
                 if mode in ("path", "block"):
                     text = text.replace({TRACKED_ROBOREV_LINE!r}, {MACHINE_ROBOREV_LINE!r})
                 if mode == "block":
-                    text = text.replace("pre-push hook v3", "pre-push hook v4")
+                    text = text.replace("pre-push hook v", "pre-push hook v9")
                 hook.write_text(text, encoding="utf-8")
                 """
             ),
@@ -223,7 +224,7 @@ class RoborevInstallHookTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("beyond its binary path", completed.stderr)
         hook = self.hook.read_text(encoding="utf-8")
-        self.assertIn("pre-push hook v4", hook)
+        self.assertIn("pre-push hook v9", hook)
         self.assertIn(MACHINE_ROBOREV_LINE, hook.splitlines())
 
     def test_existing_local_edit_is_never_discarded(self) -> None:

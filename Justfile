@@ -887,11 +887,14 @@ _mise-global-link action:
         fi
     done
     # The spellings of the public copy the companion's installer takes over,
-    # even when that copy is gone.
-    public_physical="$public_source"
-    if [[ -d "$public_source" ]]; then
-        public_physical=$(cd "$public_source" && pwd -P)
-    fi
+    # even when that copy is gone: resolve the nearest directory still there.
+    existing="$public_source"
+    gone=""
+    while [[ ! -d "$existing" ]]; do
+        gone="/${existing##*/}$gone"
+        existing=$(dirname "$existing")
+    done
+    public_physical=$(cd "$existing" && pwd -P)$gone
     missing=()
     blocked=()
     # Public links the companion's installer will replace.

@@ -1861,6 +1861,28 @@ class MiseGlobalLinkTests(unittest.TestCase):
         self.target.chmod(0o555)
         self.assertEqual(self.link("install").returncode, 0)
 
+    def test_a_symlinked_workspace_still_recognises_its_dangling_links(self) -> None:
+        workspace = self.root / "workspace"
+        workspace.symlink_to(self.root)
+        self.environment["DOTFILES_DIR"] = str(workspace / "public")
+        self.assertEqual(self.link("install").returncode, 0)
+        self.assertEqual(
+            (self.target / "config.toml").readlink(), self.public / "config.toml"
+        )
+        self.fill(self.private / "config" / "mise")
+        for gone in (self.public, self.public.parents[1]):
+            with self.subTest(gone=gone.name):
+                shutil.rmtree(gone)
+                completed = self.link("check")
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+
+        # A dangling link to anywhere else is still not setup's own.
+        (self.target / "config.toml").unlink()
+        (self.target / "config.toml").symlink_to(workspace / "other" / "config.toml")
+        completed = self.link("check")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("did not create", completed.stderr)
+
     def test_a_relative_public_checkout_still_recognises_its_dangling_links(
         self,
     ) -> None:

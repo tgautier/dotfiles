@@ -858,11 +858,32 @@ def case_label(case: str | None, companion: bool) -> str:
     return f"{platform_name}{case_part}/{companion_part}"
 
 
+MISE_GLOBAL_NAMES = ("mise.lock", ".mise", "config.toml")
+
+
+def verify_public_mise_links(public: Path, home: Path) -> set[Path]:
+    """Require the global mise links a public-only setup makes, and return them.
+
+    Without them a new shell finds mise's shims but no version to run.
+    """
+
+    links: set[Path] = set()
+    for name in MISE_GLOBAL_NAMES:
+        link = home / ".config/mise" / name
+        source = public / "config/mise" / name
+        if not link.is_symlink() or not link.exists() or not link.samefile(source):
+            raise AcceptanceError(
+                f"public-only setup did not link {link} to the public checkout"
+            )
+        links.add(link)
+    return links
+
+
 def verify_mise_global(home: Path, owned: set[Path]) -> bool:
     """Require the global mise config the companion owns, or none at all.
 
-    This checkout's config/mise pins only its own tools, so setup never links
-    it into HOME. Return whether the companion owns the global config.
+    Return whether the companion owns it. A public-only pass is checked by
+    verify_public_mise_links instead.
     """
 
     config = home / ".config/mise/config.toml"
@@ -890,13 +911,16 @@ def run_case(
     case: str | None,
     native_tools: Sequence[str] = (),
     stub_tools: Sequence[str] | None = None,
+    public_first: bool = False,
 ) -> None:
     """Run setup twice in one fresh checkout and prove exact idempotence.
 
     native_tools are the tools setup may ask for their versions; stub_tools,
     which defaults to them, are the ones intercepted. The public-only case
     stubs the companion's tools while permitting none, so any call to one is
-    logged and refused rather than reaching a real executable.
+    logged and refused rather than reaching a real executable. With
+    public_first, a public-only setup runs before them, so the companion must
+    take over a machine that was set up without it.
     """
 
     if stub_tools is None:
@@ -936,6 +960,19 @@ def run_case(
         elif case is not None:
             raise AcceptanceError("acceptance cases come from the private companion")
 
+        if public_first:
+            run(
+                ["just", "setup"],
+                cwd=public,
+                env=dict(
+                    environment, DOTFILES_PRIVATE_DIR=str(root / "absent-private")
+                ),
+                label="public-only setup before the companion",
+            )
+            verify_public_mise_links(public, home)
+            # The checks below count only the passes with the companion.
+            tool_log.write_text("", encoding="utf-8")
+
         managed_targets: set[Path] = set()
         companion_mise = False
         first_state: dict[Path, TargetState] | None = None
@@ -954,7 +991,9 @@ def run_case(
                 managed_targets.update(
                     verify_private_targets(private, home, environment)
                 )
-            companion_mise = verify_mise_global(home, managed_targets)
+                companion_mise = verify_mise_global(home, managed_targets)
+            else:
+                managed_targets.update(verify_public_mise_links(public, home))
             managed_targets.update(fixture_targets)
 
             current_state = collect_state(managed_targets, withhold=private is not None)
@@ -994,7 +1033,11 @@ def run_case(
         if private:
             repository_is_clean(private, label="private")
 
-    print(f"fresh setup acceptance passed: {case_label(case, private is not None)}")
+    suffix = " after a public-only setup" if public_first else ""
+    print(
+        "fresh setup acceptance passed: "
+        f"{case_label(case, private is not None)}{suffix}"
+    )
 
 
 def require_supported_platform() -> None:
@@ -1047,8 +1090,16 @@ def run_matrix(public_source: Path, private_source: Path | None) -> None:
         return
     native_tools = companion_native_tools(private_source)
     run_case(public_source, None, case=None, stub_tools=native_tools)
-    for case in companion_cases(private_source, native_tools):
+    cases = companion_cases(private_source, native_tools)
+    for case in cases:
         run_case(public_source, private_source, case=case, native_tools=native_tools)
+    run_case(
+        public_source,
+        private_source,
+        case=cases[0],
+        native_tools=native_tools,
+        public_first=True,
+    )
 
 
 def main() -> int:

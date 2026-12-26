@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026-12-26]
+
+### Added
+
+- Both bootstrap scripts end by checking that a new login shell can run `just`, and no longer print "Done" when it cannot. With the private companion present, they also run that checkout's own `just setup`.
+
+### Fixed
+
+- A machine set up without the private companion had no `just` in a new shell: mise found its shim but no version, so the documented `just update` failed. `just setup` now links `~/.config/mise` to this checkout's pins there, and the companion's installer takes those links over when it is added later.
+- `just setup` stops before installing anything when `~/.config/mise` holds something it did not create, such as the `config.toml` that `mise use -g` writes, and prints the command that moves it aside. With the companion, that file used to fail `just link` with its output withheld.
+
 ## [2026-12-21]
 
 ### Added

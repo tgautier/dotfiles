@@ -1867,11 +1867,11 @@ class MiseGlobalLinkTests(unittest.TestCase):
 
     def interpose(self, command: str, script: str) -> None:
         """Run `script` in place of `command`, whose real path is in $real."""
-        real = shutil.which(command)
+        real = shutil.which(command, path=os.environ["PATH"])
         if real is None:
             self.fail(f"{command} is not on PATH")
         directory = self.root / "interposed"
-        directory.mkdir()
+        directory.mkdir(exist_ok=True)
         wrapper = directory / command
         wrapper.write_text(
             f"#!/bin/sh\nreal={shlex.quote(real)}\n{script}\n", encoding="utf-8"
@@ -1907,6 +1907,28 @@ class MiseGlobalLinkTests(unittest.TestCase):
         self.assertEqual(
             (self.target / "mise.lock").read_text(encoding="utf-8"), "keep\n"
         )
+
+    def test_a_link_that_appears_during_install_stays_in_place(self) -> None:
+        for name in ("mise.lock", ".mise"):
+            for stale in (False, True):
+                with self.subTest(name=name, stale=stale):
+                    self.link_all(self.root / "former" / "public" / "config" / "mise")
+                    entry = self.target / name
+                    if not stale:
+                        entry.unlink()
+                    repaired = self.public / name
+                    # Setup runs mkdir between its scan and the first link.
+                    self.interpose(
+                        "mkdir",
+                        f'"$real" "$@"; ln -sfn {shlex.quote(str(repaired))} '
+                        f"{shlex.quote(str(entry))}",
+                    )
+
+                    self.assertNotEqual(self.link("install").returncode, 0)
+
+                    self.assertEqual(entry.readlink(), repaired)
+                    self.assertEqual(list(self.target.glob(".moved-link.*")), [])
+                    self.assertEqual(list(repaired.parent.glob("*/.mise")), [])
 
     def test_a_link_text_ending_in_a_newline_is_refused(self) -> None:
         self.target.mkdir(parents=True)

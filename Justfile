@@ -971,9 +971,9 @@ _mise-global-link action:
     mkdir -p "$directory"
     for name in "${missing[@]}"; do
         entry="$directory/$name"
-        if [[ -L "$entry" ]]; then
-            # Another process may have replaced the moved link since the check
-            # above, so take it aside and look again before dropping it.
+        if stale_link "$entry" "$name"; then
+            # Another process may replace the link after this look, so take it
+            # aside and look again before dropping it.
             aside=$(mktemp -d "$directory/.moved-link.XXXXXX")
             mv "$entry" "$aside/$name"
             if ! stale_link "$aside/$name" "$name"; then
@@ -983,7 +983,8 @@ _mise-global-link action:
             rm -- "$aside/$name"
             rmdir "$aside"
         fi
-        ln -s "$source_dir/$name" "$entry"
+        # -n: refuse a link to a directory that appeared, not link inside it.
+        ln -sn "$source_dir/$name" "$entry"
     done
     for name in mise.lock .mise config.toml; do
         if [[ ! "$directory/$name" -ef "$public_source/$name" ]]; then

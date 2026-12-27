@@ -1086,8 +1086,10 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.locked.touch()
         stubs = {
             # The dry run answers with FAKE_PENDING; FAKE_LOCK_STATUS fails the
-            # writing pass; `which python3` answers with FAKE_PYTHON. Each call also records its working directory,
-            # the config mise was given, and the MISE_LOCKED it saw.
+            # writing pass; FAKE_INSTALL_STATUS fails the locked install;
+            # `which python3` answers with FAKE_PYTHON. Each call also records
+            # its working directory, the config mise was given, and the
+            # MISE_LOCKED it saw.
             "mise": textwrap.dedent(
                 """\
                 printf 'mise %s\\n' "$*" >> "$FAKE_CALLS"
@@ -1095,6 +1097,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
                 printf '%s\\n' "${MISE_LOCKED-unset}" >> "$FAKE_LOCKED"
                 case "$*" in
                     *--dry-run*) printf '%s\\n' "$FAKE_PENDING" ;;
+                    "install --locked") exit "$FAKE_INSTALL_STATUS" ;;
                     "which python3")
                         # _python must clear the variable that overrides the pin.
                         [ -z "${MISE_PYTHON_VERSION+set}" ] || exit 9
@@ -1135,6 +1138,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
                 "MISE_GLOBAL_CONFIG_FILE": str(root / "deployed-config.toml"),
                 "FAKE_PENDING": "[]",
                 "FAKE_LOCK_STATUS": "0",
+                "FAKE_INSTALL_STATUS": "0",
                 "FAKE_PYTHON": sys.executable,
             }
         )
@@ -1183,15 +1187,19 @@ class MiseAndPythonGateTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertEqual(self.calls_made(), ["mise lock --global"])
 
-    def test_update_mise_excludes_the_deliberate_pins_then_locks(self) -> None:
+    def test_update_mise_installs_locked_then_bumps_and_locks(self) -> None:
         completed = self.run_just("update-mise")
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        # Exact calls, so an extra or missing exclude fails the test.
+        # Exact calls, so an extra or missing exclude fails the test. The
+        # locked install comes before the upgrade: a pin the lock already
+        # holds must be installed from its entry, not by the unlocked upgrade,
+        # which would rewrite that entry.
         self.assertEqual(
             self.calls_made(),
             [
                 "mise self-update --yes",
+                "mise install --locked",
                 "mise outdated",
                 "mise upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty",
                 "mise lock --global",
@@ -1202,14 +1210,15 @@ class MiseAndPythonGateTests(unittest.TestCase):
         # /, where the deployed config cannot load as a project config.
         scoped = f"/ {REPOSITORY.resolve() / 'config' / 'mise' / 'config.toml'}"
         self.assertEqual(
-            self.configs.read_text(encoding="utf-8").splitlines()[1:], [scoped] * 4
+            self.configs.read_text(encoding="utf-8").splitlines()[1:], [scoped] * 5
         )
         # The config locks installs to the lock, so outdated and upgrade must
-        # lift locked mode or they report everything up to date. The lock
-        # refresh that follows must not inherit that override.
+        # lift locked mode or they report everything up to date. The install
+        # before them and the lock refresh after them must not carry that
+        # override.
         self.assertEqual(
             self.locked.read_text(encoding="utf-8").splitlines(),
-            ["unset", "0", "0", "unset", "unset"],
+            ["unset", "unset", "0", "0", "unset", "unset"],
         )
         # With no global config, the update says so and creates none.
         self.assertIn("no machine-wide mise tools were updated", completed.stderr)
@@ -1223,9 +1232,25 @@ class MiseAndPythonGateTests(unittest.TestCase):
         completed = self.run_just("update-mise")
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        # The same five calls as on PATH, including mise-lock's two passes.
-        self.assertEqual(len(self.calls_made()), 5, self.calls_made())
+        # The same six calls as on PATH, including mise-lock's two passes.
+        self.assertEqual(len(self.calls_made()), 6, self.calls_made())
         self.assertEqual(self.calls_made()[-1], "mise lock --global --dry-run --json")
+
+    def test_update_mise_stops_before_the_upgrade_when_the_locked_install_fails(
+        self,
+    ) -> None:
+        self.environment["FAKE_INSTALL_STATUS"] = "7"
+
+        completed = self.run_just("update-mise")
+
+        # mise's own status reaches the caller, with the pointer to the recipe
+        # that owns the lockfile, and nothing is bumped or locked.
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        self.assertIn("update-mise: the locked install failed", completed.stderr)
+        self.assertIn("run 'just mise-lock'", completed.stderr)
+        self.assertEqual(
+            self.calls_made(), ["mise self-update --yes", "mise install --locked"]
+        )
 
     def test_update_mise_without_mise_names_the_remedy(self) -> None:
         self.environment["HOME"] = str(self.root)
@@ -1250,6 +1275,7 @@ class MiseAndPythonGateTests(unittest.TestCase):
             self.calls_made(),
             [
                 "mise self-update --yes",
+                "mise install --locked",
                 "mise outdated",
                 "mise upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty",
                 "mise lock --global",
@@ -1364,7 +1390,9 @@ class MiseAndPythonGateTests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(self.calls_made(), ["mise install --locked"])
-        deployed = self.checkout / "config" / "mise" / "config.toml"
+        # The recipe names the deployed config by its physical directory, which
+        # on macOS differs from the temporary directory's /var path.
+        deployed = (self.checkout / "config" / "mise").resolve() / "config.toml"
         self.assertEqual(
             self.configs.read_text(encoding="utf-8").splitlines(), [f"/ {deployed}"]
         )
@@ -1994,9 +2022,14 @@ class NewShellCheckTests(unittest.TestCase):
         shims = self.home / "shims"
         shims.mkdir(parents=True)
         self.shim = shims / "just"
-        (self.home / ".zshenv").write_text(
-            "path=(${HOME}/shims /usr/bin /bin)\n", encoding="utf-8"
-        )
+        # A login shell reads the system zprofile between these two files. On
+        # macOS it puts the system directories and those /etc/paths.d names
+        # ahead of what .zshenv set, so a just installed in one of them would
+        # answer in place of the shim.
+        for name in (".zshenv", ".zprofile"):
+            (self.home / name).write_text(
+                "path=(${HOME}/shims /usr/bin /bin)\n", encoding="utf-8"
+            )
 
     def check(self, shim: str) -> subprocess.CompletedProcess[str]:
         self.shim.write_text(shim, encoding="utf-8")

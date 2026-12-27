@@ -1384,7 +1384,14 @@ mise-outdated:
 # records only this machine's platform in config/mise/mise.lock, so
 # `mise-lock` then refreshes every platform the lockfile covers; commit both
 # files together.
-# Both act on this checkout's config/mise/config.toml from /, like `just
+# A locked install runs before the upgrade, so a pin bumped and committed on
+# another machine is already installed from its committed lock entry when the
+# upgrade starts. Installed by the unlocked upgrade instead, its lock entry for
+# this machine's platform is rewritten, and the update leaves
+# config/mise/mise.lock modified although it bumped nothing. The install fails
+# on a pin the lockfile does not hold: run `just mise-lock` after editing a pin
+# by hand.
+# All three act on this checkout's config/mise/config.toml from /, like `just
 # setup`: under $HOME mise would also load the deployed config as a project
 # config, so a linked worktree would bump against the deployed pins. This
 # checkout's config pins only the tools its recipes run. The pins a new
@@ -1402,6 +1409,15 @@ update-mise:
     config={{ quote(dotfiles_dir / "config/mise/config.toml") }}
     owner=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _mise-global-owner)
     "$mise_bin" self-update --yes
+    # For a pin the lockfile does not hold, mise's own hint points away from
+    # mise-lock, which owns the lockfile here. The pointer is a condition, not
+    # a diagnosis: the install can also fail on a download or a checksum.
+    status=0
+    (cd / && MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" install --locked) || status=$?
+    if [[ "$status" -ne 0 ]]; then
+        echo "update-mise: the locked install failed. If a pin was edited by hand, run 'just mise-lock', then rerun." >&2
+        exit "$status"
+    fi
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-outdated
     (cd / && MISE_LOCKED=0 MISE_GLOBAL_CONFIG_FILE="$config" "$mise_bin" upgrade --bump --exclude github:kenn-io/roborev --exclude ruff --exclude ty)
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} mise-lock

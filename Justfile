@@ -407,7 +407,9 @@ _path-state path:
     fi
     probe=$path
     while [[ ! -e "$probe" && ! -L "$probe" ]]; do
-        parent=$(dirname -- "$probe")
+        # The trailing x keeps a newline that ends a directory name.
+        parent=$(dirname -- "$probe" && printf x)
+        parent=${parent%$'\n'x}
         [[ "$parent" != "$probe" ]] || break
         probe=$parent
     done
@@ -925,8 +927,8 @@ _mise-global-link action:
         elif [[ ! -e "$entry" && ! -L "$entry" ]]; then
             missing+=("$name")
         elif [[ "$companion" == present && ! -e "$entry" ]] &&
-            target=$(readlink "$entry") &&
-            [[ "$target" == "$public_source/$name" || "$target" == "$public_physical/$name" ]]; then
+            target=$(readlink -n "$entry" && printf x) &&
+            [[ "$target" == "$public_source/${name}x" || "$target" == "$public_physical/${name}x" ]]; then
             taken_over=1
         elif stale_link "$entry" "$name"; then
             if [[ "$companion" == present ]]; then taken_over=1; else missing+=("$name"); fi

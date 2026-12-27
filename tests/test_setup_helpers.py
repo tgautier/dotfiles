@@ -1918,6 +1918,26 @@ class MiseGlobalLinkTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertTrue(entry.is_symlink())
 
+        # The same for a link to the public copy that the companion takes over.
+        self.fill(self.private / "config" / "mise")
+        shutil.rmtree(self.public)
+        for ending, accepted in (("", True), ("\n", False)):
+            with self.subTest(ending=ending):
+                entry.unlink()
+                entry.symlink_to(f"{self.public}/mise.lock{ending}")
+                self.assertEqual(self.link("check").returncode == 0, accepted)
+
+    def test_a_dangling_parent_ending_in_a_newline_is_refused(self) -> None:
+        # Losing the newline would skip the link and call the checkout gone.
+        (self.root / "former\n").symlink_to("unmounted")
+        self.link_all(self.root / "former\n" / "public" / "config" / "mise")
+
+        completed = self.link("install")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertTrue((self.target / "config.toml").is_symlink())
+        self.assertFalse((self.target / "config.toml").exists())
+
     def test_the_companion_replaces_its_own_moved_links(self) -> None:
         self.fill(self.private / "config" / "mise")
         former = self.root / "former"

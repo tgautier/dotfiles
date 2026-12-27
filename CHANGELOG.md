@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `just cleanup-symlinks` lists each stale link once. A link in a directory both checkouts have, such as `~/.bin`, was listed twice, so the recipe failed on the second removal although it had removed everything.
 - `just setup` accepts and replaces the broken `~/.config/mise` links a moved checkout left behind instead of asking to move them aside.
 
 - `just update-mise` installs the pins `config/mise/mise.lock` already holds before it bumps anything. A pin bumped and committed on another machine used to be installed by the unlocked upgrade, which rewrote that tool's lock entry for the local platform, so the update left the lock modified although it bumped nothing. When the locked install fails, the recipe points to `just mise-lock`, the remedy for a pin edited by hand.

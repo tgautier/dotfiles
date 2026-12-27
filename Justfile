@@ -1587,6 +1587,17 @@ lint-cleanup-symlinks:
     # or the derived prefix becomes `…//*` and matches no single-slash target.
     assert_scan "trailing-slash override" "$(scan "$override/")"
 
+    # Both checkouts have a bin/, so ~/.bin is one directory reached twice. A
+    # link listed twice makes cleanup-symlinks fail on its second `rm`.
+    mkdir -p "$fake_home/.bin" "$override/bin" "$tmp/public/bin"
+    ln -s "$override/bin/tool" "$fake_home/.bin/tool"
+    out=$(scan "$override")
+    count=$(grep -c '/.bin/tool ->' <<<"$out") || true
+    if [[ "$count" != 1 ]]; then
+        echo "ERROR: a link in a directory both checkouts have was listed $count times, not once" >&2
+        echo "$out" >&2; exit 1
+    fi
+
     # An absent configured dir must be a no-op, not fatal. Dropping `(N)` from
     # the repos glob
     # makes zsh abort the scan with "no matches found" instead, which this case
@@ -1632,7 +1643,7 @@ lint-cleanup-symlinks:
     if [[ "$got" != "$fake_home/.zshrc" ]]; then
         echo "ERROR: link extraction broke on a target containing ' -> ': '$got'" >&2; exit 1
     fi
-    echo "cleanup-symlinks scanner OK (union predicate, trailing slash, absent dir, survival case, link parsing)"
+    echo "cleanup-symlinks scanner OK (union predicate, trailing slash, shared dir, absent dir, survival case, link parsing)"
 
 # Print every stale symlink (broken, and pointing into a dotfiles checkout) as
 # a `link -> target` line. No removal — `cleanup-symlinks` owns that, so this
@@ -1680,7 +1691,9 @@ _scan-stale-symlinks:
     # Discovery of nested link dirs needs the repos to exist; the prefix
     # predicate does not. Keep them independent so a moved checkout is still
     # swept even when no configured dir is present.
-    nested=()
+    # -U: both checkouts can have a directory of the same name, and scanning its
+    # counterpart twice would list every stale link in it twice.
+    typeset -Ua nested=()
     for repo in "${repos[@]}"; do
         for d in "$repo"/*(N/); do
             name=${d:t}

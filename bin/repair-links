@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Restore the links that moving or renaming the checkouts' parent directory
+# broke. Run it by path from the moved checkout:
+#
+#   bin/repair-links
+#
+# The global mise config is one of those links, so afterwards mise finds its
+# `just` shim but no version for it, and `just link` cannot start. This script
+# finds mise itself, takes `just` from the pins this checkout tracks, and hands
+# over to the recipes that own the links.
+set -euo pipefail
+
+public_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+tracked_config="$public_dir/config/mise/config.toml"
+
+die() { printf 'repair-links: %s\n' "$*" >&2; exit 1; }
+
+if ! mise_bin=$(command -v mise); then
+    mise_bin="$HOME/.local/bin/mise"
+    [[ -x "$mise_bin" ]] ||
+        die "mise not found on PATH or at $mise_bin; run bin/bootstrap-macos or bin/bootstrap-ubuntu"
+fi
+[[ "$mise_bin" == /* ]] || mise_bin="$PWD/$mise_bin"
+
+# From /, so mise reads only the tracked config. `mise which` fails on a pin
+# that is not installed, where `mise env` would leave the shim to answer.
+(cd / && MISE_GLOBAL_CONFIG_FILE="$tracked_config" "$mise_bin" which just >/dev/null) ||
+    die "the just pinned in $tracked_config is not installed; run bin/bootstrap-macos or bin/bootstrap-ubuntu"
+# Assign first: eval of a failed, empty substitution would succeed.
+mise_env=$(cd / && MISE_GLOBAL_CONFIG_FILE="$tracked_config" "$mise_bin" env -s bash)
+eval "$mise_env"
+
+run() { just --justfile "$public_dir/Justfile" "$@"; }
+run link
+# The companion's installer relinks the global mise config during `just link`;
+# without the companion this does, and with it this changes nothing.
+run _mise-global-link install
+run _new-shell-check
+echo "repair-links: links restored"

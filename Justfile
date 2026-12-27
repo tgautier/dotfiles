@@ -893,9 +893,22 @@ _mise-global-link action:
         existing=$(dirname "$existing")
     done
     public_physical=$(cd "$existing" && pwd -P)$gone
+    # Whether link text $1 named $2/config/mise/$3 before checkout $2 moved: it
+    # ends in that checkout's directory name and the exact path, and _path-state
+    # finds nothing at the checkout path it names. A path it cannot tell about
+    # may still hold a checkout. The companion's installers apply the same test.
+    moved_link() {
+        local former="${1%"/config/mise/$3"}"
+        [[ "$1" == /* && "$former" != "$1" && "$former" == */"${2##*/}" &&
+            "$former/" != *"/../"* ]] &&
+            [[ "$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _path-state "$former" 2>/dev/null)" == absent ]]
+    }
+    owner="$private"
+    [[ "$companion" == present ]] || owner="${public_physical%/config/mise}"
     missing=()
     blocked=()
-    # Public links the companion's installer will replace.
+    # Links the companion's installer will replace: public ones, and its own
+    # from before that checkout moved.
     taken_over=0
     for name in mise.lock .mise config.toml; do
         entry="$directory/$name"
@@ -909,6 +922,9 @@ _mise-global-link action:
             target=$(readlink "$entry") &&
             [[ "$target" == "$public_source/$name" || "$target" == "$public_physical/$name" ]]; then
             taken_over=1
+        elif [[ -L "$entry" && ! -e "$entry" ]] && target=$(readlink "$entry") &&
+            moved_link "$target" "$owner" "$name"; then
+            if [[ "$companion" == present ]]; then taken_over=1; else missing+=("$name"); fi
         else
             blocked+=("$entry")
         fi
@@ -947,7 +963,8 @@ _mise-global-link action:
     fi
     mkdir -p "$directory"
     for name in "${missing[@]}"; do
-        ln -s "$source_dir/$name" "$directory/$name"
+        # -f replaces a moved link; anything else there was refused above.
+        ln -sfn "$source_dir/$name" "$directory/$name"
     done
     for name in mise.lock .mise config.toml; do
         if [[ ! "$directory/$name" -ef "$public_source/$name" ]]; then
@@ -997,7 +1014,7 @@ _mise-global-owner:
     #    under a dangling directory link, config.toml is not a link at all.
     for path in "$config" "$HOME/.config/mise" "$HOME/.config"; do
         if [[ -L "$path" && ! -e "$path" ]]; then
-            echo "mise: $path is a dangling link; repair or remove it, then rerun" >&2
+            echo "mise: $path is a dangling link; if a checkout moved, run bin/repair-links, else repair or remove it, then rerun" >&2
             exit 1
         fi
     done
@@ -1116,7 +1133,7 @@ link:
 # every indented line — comments included — is echoed and handed to a shell.
 [doc("Lint shell scripts with ShellCheck")]
 lint-shell:
-    shellcheck --severity=warning bin/op-ssh-sign bin/wsl/op bin/bootstrap-macos bin/bootstrap-ubuntu bin/wsl-github-ssh
+    shellcheck --severity=warning bin/op-ssh-sign bin/wsl/op bin/bootstrap-macos bin/bootstrap-ubuntu bin/repair-links bin/wsl-github-ssh
     shellcheck --severity=warning tests/check-chezmoi-targets tests/test-chezmoi-canary tests/test-local-gate tests/test-adopt-new-history tests/test-op-wsl tests/test-wsl-github-ssh tests/run-linux-acceptance.sh tests/build-setup-acceptance-image.sh tests/run-mise-linux.sh tests/run-zsh-linux.sh
     shellcheck --severity=warning .githooks/pre-commit .githooks/pre-push .githooks/ci-attest .githooks/ci-publish .githooks/adopt-new-history .githooks/lib/*.sh
     shellcheck --severity=warning --shell=bash --exclude={{zsh_excludes}} zshenv zprofile zshrc zsh/zaliases zsh/zcompletion zsh/functions/*

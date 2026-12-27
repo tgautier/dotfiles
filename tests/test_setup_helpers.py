@@ -1849,6 +1849,59 @@ class MiseGlobalLinkTests(unittest.TestCase):
         for name in self.NAMES:
             (self.target / name).symlink_to(source / name)
 
+    def test_links_from_before_the_public_checkout_moved_are_replaced(self) -> None:
+        former = self.root / "former" / "public"
+        self.link_all(former / "config" / "mise")
+        self.assertEqual(self.link("check").returncode, 0)
+        self.assertEqual(
+            (self.target / "config.toml").readlink(),
+            former / "config" / "mise" / "config.toml",
+        )
+
+        completed = self.link("install")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        for name in self.NAMES:
+            self.assertEqual((self.target / name).readlink(), self.public / name)
+
+    def test_the_companion_replaces_its_own_moved_links(self) -> None:
+        self.fill(self.private / "config" / "mise")
+        former = self.root / "former"
+        self.link_all(former / "private" / "config" / "mise")
+        completed = self.link("check")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+        # Its installer refuses one the public checkout left.
+        self.link_all(former / "public" / "config" / "mise")
+        self.assertNotEqual(self.link("check").returncode, 0)
+
+    def test_a_broken_link_that_no_move_explains_is_refused(self) -> None:
+        former = self.root / "former" / "public"
+        for source in (
+            self.root / "former" / "other" / "config" / "mise",
+            former / "nested" / "config" / "mise",
+            self.root / "x" / ".." / "former" / "public" / "config" / "mise",
+        ):
+            with self.subTest(source=source):
+                self.link_all(source)
+                self.assertNotEqual(self.link("install").returncode, 0)
+                self.assertTrue((self.target / "config.toml").is_symlink())
+                self.assertFalse((self.target / "config.toml").exists())
+
+        # A checkout still at the old path owns its links, even broken ones.
+        former.mkdir(parents=True)
+        self.link_all(former / "config" / "mise")
+        self.assertNotEqual(self.link("install").returncode, 0)
+
+        # Nor does a path that cannot be told apart from an unreadable one.
+        former.rmdir()
+        former.parent.rmdir()
+        former.parent.write_text("", encoding="utf-8")
+        self.assertNotEqual(self.link("install").returncode, 0)
+        former.parent.unlink()
+        former.parent.symlink_to(self.root / "unmounted")
+        self.assertNotEqual(self.link("install").returncode, 0)
+
     def test_a_parent_that_is_not_a_directory_is_refused(self) -> None:
         plain = self.root / "plain"
         plain.write_text("", encoding="utf-8")
@@ -2748,6 +2801,96 @@ class BootstrapUbuntuTests(unittest.TestCase):
         completed = self.bootstrap(self.NATIVE, FAKE_UNAME="Darwin")
 
         self.assertEqual(completed.returncode, 1)
+        self.assertEqual(self.calls(), [])
+
+
+class RepairLinksTests(unittest.TestCase):
+    """bin/repair-links must reach the recipes when no `just` resolves."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.checkout = self.root / "checkout"
+        (self.checkout / "bin").mkdir(parents=True)
+        shutil.copy(REPOSITORY / "bin/repair-links", self.checkout / "bin")
+        self.log = self.root / "log"
+        self.pinned = self.root / "pinned"
+        self.write(
+            self.pinned / "just",
+            f'printf "%s\\n" "$*" >>"{self.log}"\n[ "$3" != "${{FAIL:-}}" ]',
+        )
+        # A shim without a version, first on PATH, as after a move.
+        self.shims = self.root / "shims"
+        self.write(self.shims / "just", "echo 'No version is set' >&2; exit 1")
+        self.home = self.root / "home"
+        self.mise = self.home / ".local/bin/mise"
+        self.write(
+            self.mise,
+            f"""[ "$PWD" = / ] || exit 9
+[ "$MISE_GLOBAL_CONFIG_FILE" = "{self.checkout}/config/mise/config.toml" ] || exit 9
+case "$1" in
+which) [ -z "${{UNINSTALLED:-}}" ] && echo "{self.pinned}/just" ;;
+env) echo 'export PATH="{self.pinned}:'"$PATH"'"' ;;
+*) exit 9 ;;
+esac""",
+        )
+
+    @staticmethod
+    def write(path: Path, body: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def repair(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(self.checkout / "bin/repair-links")],
+            cwd=self.root,
+            env={
+                "HOME": str(self.home),
+                "PATH": f"{self.shims}:/usr/bin:/bin",
+                **extra,
+            },
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    def calls(self) -> list[str]:
+        if not self.log.exists():
+            return []
+        prefix = f"--justfile {self.checkout}/Justfile "
+        return [
+            line.removeprefix(prefix)
+            for line in self.log.read_text(encoding="utf-8").splitlines()
+        ]
+
+    def test_it_links_then_proves_a_new_shell_works(self) -> None:
+        completed = self.repair()
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            self.calls(), ["link", "_mise-global-link install", "_new-shell-check"]
+        )
+
+    def test_a_failed_step_stops_the_repair(self) -> None:
+        completed = self.repair(FAIL="link")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(self.calls(), ["link"])
+        self.assertNotIn("links restored", completed.stdout)
+
+    def test_a_missing_mise_or_just_names_the_bootstrap(self) -> None:
+        completed = self.repair(UNINSTALLED="1")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("run bin/bootstrap-macos", completed.stderr)
+
+        self.mise.unlink()
+        completed = self.repair()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("mise not found", completed.stderr)
         self.assertEqual(self.calls(), [])
 
 

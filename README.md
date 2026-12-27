@@ -183,6 +183,16 @@ consumer moves together:
 
 Export them before `just link` or `just setup`. The operator passes the same paths to chezmoi and the optional private dedicated owners. A trailing slash is normalized, a relative path is resolved against the public checkout, and an empty value means the default. `just link`, `just mac-app` and `just linux-app` skip an absent private repository.
 
+### Moving the checkouts
+
+The deployed links are absolute, so moving or renaming the directory that holds the checkouts breaks them, and with the global mise config gone, `just` stops with `No version is set for shim: just`. Run the repair by its path in the moved checkout:
+
+```sh
+bash ~/Workspace/tgautier/dotfiles/bin/repair-links
+```
+
+It finds mise and the pinned `just` itself, runs `just link`, and checks that a new shell can run `just`. Only a broken link that names the same checkout and file at a path that no longer exists is replaced; anything else is refused as before. Keep each checkout's own directory name, and set the variables above when the new location is not the default.
+
 ## Documentation
 
 Detailed guides live in the `docs/` folder:
@@ -245,6 +255,7 @@ Chezmoi does not install the other scripts in `bin/`. Recipes, or the bootstrap 
 | `bootstrap-ubuntu`   | its path, before `just` exists ([WSL](#wsl-side), [native](#native-ubuntu))           | Set up a bare Ubuntu machine, native or under WSL                  |
 | `chezmoi-cutover`    | `just link`, `just chezmoi-status`, `just chezmoi-diff`, `just chezmoi-apply-dry-run` | Inspect and deploy the public and optional private dotfile sources |
 | `repo-backup`        | `just repo-backup`                                                                    | Back up this repository's Git data and GitHub tracker              |
+| `repair-links`       | its path, after a move broke `just` ([moving](#moving-the-checkouts))                 | Restore the links that moving the checkouts broke                  |
 | `wsl-github-ssh`     | `just wsl-github-ssh`                                                                 | Route WSL git's GitHub SSH over port 443 with pinned host keys     |
 
 Scripts that only some machines need come from the private companion repository.

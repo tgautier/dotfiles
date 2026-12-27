@@ -191,7 +191,7 @@ The deployed links are absolute, so moving or renaming the directory that holds 
 bash ~/Workspace/tgautier/dotfiles/bin/repair-links
 ```
 
-It finds mise and the pinned `just` itself, runs `just link`, and checks that a new shell can run `just`. Only a broken link that names the same checkout and file at a path that no longer exists is replaced; anything else is refused as before. Keep each checkout's own directory name, and set the variables above when the new location is not the default.
+With the private companion, update that checkout first: an older one refuses its own broken links, and `just link` withholds its installers' output. The script finds mise and the pinned `just` itself, runs `just link`, and checks that a new shell can run `just`. Only a broken link that names the same checkout and file at a path that no longer exists is replaced; anything else is refused as before. Keep each checkout's own directory name, and set the variables above when the new location is not the default.
 
 ## Documentation
 

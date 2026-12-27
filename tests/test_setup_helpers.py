@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import pty
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1863,6 +1864,59 @@ class MiseGlobalLinkTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         for name in self.NAMES:
             self.assertEqual((self.target / name).readlink(), self.public / name)
+
+    def interpose(self, command: str, script: str) -> None:
+        """Run `script` in place of `command`, whose real path is in $real."""
+        real = shutil.which(command)
+        if real is None:
+            self.fail(f"{command} is not on PATH")
+        directory = self.root / "interposed"
+        directory.mkdir()
+        wrapper = directory / command
+        wrapper.write_text(
+            f"#!/bin/sh\nreal={shlex.quote(real)}\n{script}\n", encoding="utf-8"
+        )
+        wrapper.chmod(0o755)
+        self.environment["PATH"] = f"{directory}:{self.environment['PATH']}"
+
+    def test_a_config_that_replaces_a_moved_link_is_kept(self) -> None:
+        self.target.mkdir(parents=True)
+        for name in self.NAMES:
+            (self.target / name).symlink_to(
+                self.root / "former" / "public" / "config" / "mise" / name
+            )
+        self.interpose("mv", 'rm "$1"; echo keep >"$1"; exec "$real" "$@"')
+
+        completed = self.link("install")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("changed while setup replaced it", completed.stderr)
+        kept = list(self.target.glob(".moved-link.*/mise.lock"))
+        self.assertEqual(
+            [entry.read_text(encoding="utf-8") for entry in kept], ["keep\n"]
+        )
+
+    def test_a_config_that_appears_during_install_is_kept(self) -> None:
+        self.interpose(
+            "mkdir", '"$real" "$@"; echo keep >"$HOME/.config/mise/mise.lock"'
+        )
+
+        completed = self.link("install")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(
+            (self.target / "mise.lock").read_text(encoding="utf-8"), "keep\n"
+        )
+
+    def test_a_link_text_ending_in_a_newline_is_refused(self) -> None:
+        self.target.mkdir(parents=True)
+        entry = self.target / "mise.lock"
+        entry.symlink_to(f"{self.root}/former/public/config/mise/mise.lock\n")
+
+        completed = self.link("install")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertTrue(entry.is_symlink())
 
     def test_the_companion_replaces_its_own_moved_links(self) -> None:
         self.fill(self.private / "config" / "mise")

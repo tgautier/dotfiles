@@ -905,6 +905,12 @@ _mise-global-link action:
     }
     owner="$private"
     [[ "$companion" == present ]] || owner="${public_physical%/config/mise}"
+    # The trailing x keeps a newline that ends the link text, which $() drops.
+    stale_link() {
+        local text
+        [[ -L "$1" && ! -e "$1" ]] && text=$(readlink -n "$1" && printf x) &&
+            moved_link "${text%x}" "$owner" "$2"
+    }
     missing=()
     blocked=()
     # Links the companion's installer will replace: public ones, and its own
@@ -922,8 +928,7 @@ _mise-global-link action:
             target=$(readlink "$entry") &&
             [[ "$target" == "$public_source/$name" || "$target" == "$public_physical/$name" ]]; then
             taken_over=1
-        elif [[ -L "$entry" && ! -e "$entry" ]] && target=$(readlink "$entry") &&
-            moved_link "$target" "$owner" "$name"; then
+        elif stale_link "$entry" "$name"; then
             if [[ "$companion" == present ]]; then taken_over=1; else missing+=("$name"); fi
         else
             blocked+=("$entry")
@@ -963,8 +968,20 @@ _mise-global-link action:
     fi
     mkdir -p "$directory"
     for name in "${missing[@]}"; do
-        # -f replaces a moved link; anything else there was refused above.
-        ln -sfn "$source_dir/$name" "$directory/$name"
+        entry="$directory/$name"
+        if [[ -L "$entry" ]]; then
+            # Another process may have replaced the moved link since the check
+            # above, so take it aside and look again before dropping it.
+            aside=$(mktemp -d "$directory/.moved-link.XXXXXX")
+            mv "$entry" "$aside/$name"
+            if ! stale_link "$aside/$name" "$name"; then
+                echo "mise: $entry changed while setup replaced it; kept as $aside/$name" >&2
+                exit 1
+            fi
+            rm -- "$aside/$name"
+            rmdir "$aside"
+        fi
+        ln -s "$source_dir/$name" "$entry"
     done
     for name in mise.lock .mise config.toml; do
         if [[ ! "$directory/$name" -ef "$public_source/$name" ]]; then

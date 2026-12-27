@@ -44,7 +44,7 @@ One push may create `main`: the first push to a remote that lists no refs at all
 
 The tracked block names the macOS roborev path, `/opt/homebrew/bin/roborev`, and falls back to `command -v roborev` when that path is missing. `roborev install-hook` writes the local binary path into the block, so on Linux and WSL it changes that one line and dirties the checkout. `just setup` runs the installer through `_roborev-install-hook`, which restores the tracked line when it is the only change and `pre-push` was clean beforehand. Any other change, such as a new roborev block version that should be committed, stays in place with a warning. If you run `roborev install-hook` by hand on Linux, `git restore .githooks/pre-push` undoes the path change. The roborev daemon never writes this hook, because `core.hooksPath` points into the working tree, but on Linux it logs a stale-binary warning for it at startup; the fallback keeps the hook working.
 
-After the SSH push succeeds, `just ci-publish` verifies the same clean local attestation, canonical SSH fetch and push URLs, the exact remote branch SHA, and current `origin/main` ancestry. It then publishes `local/exact-tip=success` through the GitHub commit-status API and reads that status back. Strict branch protection invalidates merge readiness if `main` advances after publication; update the branch, create a new signed commit, and repeat all three commands.
+After the SSH push succeeds, `just ci-publish` verifies the same clean local attestation, canonical SSH fetch and push URLs, the exact remote branch SHA, and current `origin/main` ancestry. It then publishes `local/exact-tip=success` through the GitHub commit-status API and reads that status back. GitHub can take a moment to show a new status, so it reads up to five times over about ten seconds before it fails. Strict branch protection invalidates merge readiness if `main` advances after publication; update the branch, create a new signed commit, and repeat all three commands.
 
 This repository allows squash merges only. GitHub therefore creates a new one-parent commit whose tree is the tested branch tree; the server-created squash SHA is not the local branch SHA. The required exact-tip status and strict up-to-date rule bind the tested branch input to that squash operation without spending GitHub Actions minutes.
 
@@ -69,7 +69,7 @@ Use the diagnostic printed by the hook:
 | `origin fetch URL must be exactly` or `origin push URL must be exactly` | Restore both sides of `origin` to `git@github.com:tgautier/dotfiles.git`; HTTPS, split, and alternate URLs are rejected |
 | `pushed branch ... does not equal local HEAD` | Push the checked-out branch through the normal hook, then rerun `just ci-publish` |
 | `branch is not up to date with origin/main` | Merge or rebase current `main`, create and attest the resulting signed tip, push it, then rerun `just ci-publish` |
-| `GitHub rejected` or `could not read back` | Check `gh auth status` and network access, then rerun `just ci-publish`; do not synthesize a success status |
+| `GitHub rejected`, `could not read back`, `read-back was missing or malformed` or `read-back did not match` | Check `gh auth status` and network access, then rerun `just ci-publish`; do not synthesize a success status |
 
 Do not use `--no-verify`. A bypass removes the local evidence that replaces hosted CI.
 

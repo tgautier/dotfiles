@@ -107,27 +107,44 @@ if ! gh api --method POST "repos/$LOCAL_CI_REPO_SLUG/statuses/$head_sha" \
   exit 1
 fi
 
-status_json=$(gh api "repos/$LOCAL_CI_REPO_SLUG/commits/$head_sha/status" 2>&1) || {
-  printf 'local-ci: could not read back the GitHub status: %s\n' "$status_json" >&2
-  exit 1
+# Read the published status once. Return non-zero with the reason in
+# read_back_error unless it is this tip's success. gh's stderr stays out of the
+# JSON, where a warning would make a good answer unreadable.
+read_back_error=""
+read_back_status() {
+  local status_json status_record observed_sha observed_state observed_context extra
+  status_json=$(gh api "repos/$LOCAL_CI_REPO_SLUG/commits/$head_sha/status") || {
+    read_back_error="could not read back the GitHub status"
+    return 1
+  }
+  status_record=$(printf '%s\n' "$status_json" | jq -er --arg context "$LOCAL_CI_STATUS_CONTEXT" '
+    . as $response
+    | ([.statuses[] | select(.context == $context)]
+      | sort_by(.created_at, .updated_at)
+      | last) as $status
+    | select($response.sha != null and $status != null)
+    | [$response.sha, $status.state, $status.context]
+    | @tsv
+  ' 2>/dev/null) || {
+    read_back_error="GitHub status read-back was missing or malformed"
+    return 1
+  }
+  IFS=$'\t' read -r observed_sha observed_state observed_context extra <<<"$status_record"
+  if [[ "$observed_sha" != "$head_sha" || "$observed_state" != success || \
+    "$observed_context" != "$LOCAL_CI_STATUS_CONTEXT" || -n "${extra:-}" ]]; then
+    read_back_error="GitHub status read-back did not match the exact successful tip"
+    return 1
+  fi
 }
-status_record=$(printf '%s\n' "$status_json" | jq -er --arg context "$LOCAL_CI_STATUS_CONTEXT" '
-  . as $response
-  | ([.statuses[] | select(.context == $context)]
-    | sort_by(.created_at, .updated_at)
-    | last) as $status
-  | select($response.sha != null and $status != null)
-  | [$response.sha, $status.state, $status.context]
-  | @tsv
-' 2>/dev/null) || {
-  printf '%s\n' "local-ci: GitHub status read-back was missing or malformed" >&2
-  exit 1
-}
-IFS=$'\t' read -r observed_sha observed_state observed_context extra <<<"$status_record"
-if [[ "$observed_sha" != "$head_sha" || "$observed_state" != success || \
-  "$observed_context" != "$LOCAL_CI_STATUS_CONTEXT" || -n "${extra:-}" ]]; then
-  printf '%s\n' "local-ci: GitHub status read-back did not match the exact successful tip" >&2
-  exit 1
-fi
 
-printf 'local-ci: published %s=success for %s\n' "$LOCAL_CI_STATUS_CONTEXT" "$head_sha" >&2
+# GitHub can answer a read right after the write without the new status, so
+# read up to five times, ten seconds of waiting in all, before failing.
+for delay in 1 2 3 4 ""; do
+  if read_back_status; then
+    printf 'local-ci: published %s=success for %s\n' "$LOCAL_CI_STATUS_CONTEXT" "$head_sha" >&2
+    exit 0
+  fi
+  [[ -z "$delay" ]] || sleep "$delay"
+done
+printf 'local-ci: %s\n' "$read_back_error" >&2
+exit 1

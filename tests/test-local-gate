@@ -748,19 +748,37 @@ case " $* " in
     printf '%s\n' '{}'
     ;;
   *)
+    printf '%s\n' read >>"$READS_LOG"
     [ "${GH_GET_FAIL:-0}" -eq 0 ] || exit 1
+    [ -z "${GH_GET_WARNING:-}" ] || printf '%s\n' "$GH_GET_WARNING" >&2
+    if [ "$(grep -c . "$READS_LOG")" -le "${GH_LAG_READS:-0}" ]; then
+      printf '{"sha":"%s","statuses":[]}\n' "$GH_STATUS_SHA"
+      exit 0
+    fi
     printf '{"sha":"%s","statuses":[{"state":"%s","context":"%s","created_at":"2026-08-14T00:00:00Z","updated_at":"2026-08-14T00:00:00Z"}]}\n' \
       "$GH_STATUS_SHA" "${GH_STATUS_STATE:-success}" "${GH_STATUS_CONTEXT:-local/exact-tip}"
     ;;
 esac
 STUB
 chmod 0755 "$tools/gh"
+reads_log="$fixture_root/publish-reads"
+# Record the read-back delays instead of waiting for them.
+cat >"$tools/sleep" <<'STUB'
+#!/bin/sh
+printf 'sleep %s\n' "$*" >>"$SLEEP_LOG"
+STUB
+chmod 0755 "$tools/sleep"
+sleep_log="$fixture_root/publish-sleeps"
 ln -s "$(command -v jq)" "$tools/jq"
 
 run_publish() {
   (
     cd "$repo" || exit 1
+    : >"$reads_log"
+    : >"$sleep_log"
     HOME="$home" PATH="$tools:/usr/bin:/bin" INVOKED_LOG="$log" \
+      READS_LOG="$reads_log" SLEEP_LOG="$sleep_log" \
+      GH_LAG_READS="${GH_LAG_READS:-0}" GH_GET_WARNING="${GH_GET_WARNING:-}" \
       GH_STATUS_SHA="${GH_STATUS_SHA:-$publish_head}" \
       GH_STATUS_STATE="${GH_STATUS_STATE:-success}" \
       GH_STATUS_CONTEXT="${GH_STATUS_CONTEXT:-local/exact-tip}" \
@@ -823,6 +841,28 @@ GH_GET_FAIL=1 expect_publish_block "failed status read-back is rejected" "could 
 GH_STATUS_STATE=failure expect_publish_block "non-success status read-back is rejected" "did not match"
 GH_STATUS_SHA="$head_sha" expect_publish_block "wrong-SHA status read-back is rejected" "did not match"
 GH_STATUS_CONTEXT=other expect_publish_block "wrong-context status read-back is rejected" "missing or malformed"
+
+# $1 name, $2 expected reads. The status must be posted exactly once.
+expect_publish_pass() {
+  local name=$1 reads=$2 output
+  : >"$log"
+  if output=$(run_publish 2>&1) && [[ "$output" == *"published local/exact-tip=success"* ]] && \
+    [[ "$(grep -c . "$reads_log")" -eq "$reads" && "$(grep -c . "$log")" -eq 1 ]]; then
+    record_pass "$name"
+  else
+    record_fail "$name failed" "$output; reads: $(grep -c . "$reads_log"), posts: $(grep -c . "$log")"
+  fi
+}
+
+GH_LAG_READS=2 expect_publish_pass "a status GitHub shows late is read again, not posted again" 3
+GH_LAG_READS=4 expect_publish_pass "a status shown on the last read is accepted" 5
+GH_GET_WARNING="gh: a warning" expect_publish_pass "a gh warning does not corrupt the read-back" 1
+GH_LAG_READS=99 expect_publish_block "a status that never appears is rejected" "missing or malformed"
+if [[ "$(grep -c . "$reads_log")" -eq 5 && "$(tr '\n' ' ' <"$sleep_log")" == "sleep 1 sleep 2 sleep 3 sleep 4 " ]]; then
+  record_pass "the read-back stops after five reads"
+else
+  record_fail "the read-back was not bounded" "reads: $(grep -c . "$reads_log"); $(tr '\n' ' ' <"$sleep_log")"
+fi
 
 printf '\nlocal gate tests: %d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]

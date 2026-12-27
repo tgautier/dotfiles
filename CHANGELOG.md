@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `just update-mise` installs the pins `config/mise/mise.lock` already holds before it bumps anything. A pin bumped and committed on another machine used to be installed by the unlocked upgrade, which rewrote that tool's lock entry for the local platform, so the update left the lock modified although it bumped nothing. When the locked install fails, the recipe points to `just mise-lock`, the remedy for a pin edited by hand.
 - `just ci` failed on macOS in the setup helper tests: one compared a temporary path with its physical `/private` form, and the new-shell tests let a `just` in a system directory answer in place of their shim.
 
+### Changed
+
+- `just linux-app`, and so `just update`, runs the private companion's Linux app recipe on WSL as well as native Linux; the companion decides which apps a host takes. `bin/bootstrap-ubuntu` runs it on WSL when the companion is present. Update the companion first: an older one refuses WSL, which fails the recipe.
+
 ## [2026-12-26]
 
 ### Added

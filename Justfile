@@ -463,19 +463,17 @@ linux-apt:
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
 
 # The private companion's linux-app-install recipe installs or updates the
-# applications only some machines need. Run with no argument it handles all of
-# them, needs sudo, and refuses WSL and root itself, so this runs it on native
-# Linux only and does nothing elsewhere. It skips, saying so, when the private
+# applications only some machines need. Run with no argument it handles every
+# one the host supports, native or WSL, needs sudo, and refuses root itself, so
+# this runs it on Linux and does nothing on a Mac. It skips, saying so, when the private
 # checkout, its justfile or that recipe is absent, the way linux-apt skips
 # absent lists. A checkout it cannot search, a private justfile just cannot
 # read, or a failing recipe fails this recipe instead of skipping.
-[doc("Install or update the private companion's Linux apps (native Linux only; skipped when absent)")]
+[doc("Install or update the private companion's Linux apps (Linux and WSL; skipped when absent)")]
 linux-app:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ "$(uname -s)" != Linux ]] || grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
-        exit 0
-    fi
+    [[ "$(uname -s)" == Linux ]] || exit 0
     justfile={{ quote(private_dir / "justfile") }}
     if ! state=$({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} _path-state "$justfile"); then
         echo "linux-app: cannot read the private companion justfile $justfile" >&2

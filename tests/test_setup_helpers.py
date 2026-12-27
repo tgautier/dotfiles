@@ -1016,14 +1016,14 @@ class PrivateLinuxRecipeTests(unittest.TestCase):
         self.assertIn("cannot read the private apt list", completed.stderr)
         self.assertEqual(self.calls(), [])
 
-    def test_wsl_does_nothing(self) -> None:
+    def test_wsl_runs_the_recipe_too(self) -> None:
         self.write_private_justfile(self.PRIVATE_RECIPE)
         self.proc_version.write_text(
             "Linux version 6.6.0-microsoft-standard-WSL2\n", encoding="utf-8"
         )
         completed = self.run_linux_app()
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.calls(), ["install []"])
 
     def test_macos_does_nothing(self) -> None:
         self.write_private_justfile(self.PRIVATE_RECIPE)
@@ -2705,6 +2705,7 @@ class BootstrapUbuntuTests(unittest.TestCase):
                 "just _companion-setup",
                 "just linux-git",
                 "just winget-import",
+                "just linux-app",
                 "just _new-shell-check",
             ],
         )

@@ -127,13 +127,14 @@ just --justfile "$public_dir/Justfile" _companion-setup
 
 # System layer: Git from the Git maintainers' PPA, 1Password (already present),
 # Docker Engine, private apt lists and the private companion's apps. WSL takes
-# only Git from it: the apt lists are in by now, and 1Password, Docker and the
-# desktop apps live on the Windows side, where WinGet installs the packages the
-# companion lists.
+# only Git and the companion's apps for WSL from it: the apt lists are in by
+# now, and 1Password, Docker and the desktop apps live on the Windows side,
+# where WinGet installs the packages the companion lists.
 if $wsl; then
     just --justfile "$public_dir/Justfile" linux-git
     if [[ -d "$private_dir" ]]; then
         just --justfile "$public_dir/Justfile" winget-import
+        just --justfile "$public_dir/Justfile" linux-app
     fi
 else
     just --justfile "$public_dir/Justfile" linux-system

@@ -283,6 +283,21 @@ class PrivateChezmoiBridgeTests(unittest.TestCase):
         self.assertNotIn(str(self.checkout), error.getvalue())
 
     def test_timeout_terminates_the_private_process_group(self) -> None:
+        self._exercise_timeout(self.root / "child.pid")
+        self._assert_timeout_child_gone()
+
+    def test_timeout_cleans_up_when_startup_never_signals_ready(self) -> None:
+        started = time.monotonic()
+        with self.assertRaisesRegex(
+            AssertionError, "fixture child did not signal readiness"
+        ):
+            self._exercise_timeout(self.root / "withheld.ready")
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, 5)
+        self.assertLess(elapsed, 9)
+        self._assert_timeout_child_gone()
+
+    def _exercise_timeout(self, ready_file: Path) -> None:
         child_pid_file = self.root / "child.pid"
         self._module(
             "check_private_source",
@@ -311,9 +326,28 @@ class PrivateChezmoiBridgeTests(unittest.TestCase):
             time.sleep(60)
             """,
         )
-        started = time.monotonic()
+        # The child always records its PID for the cleanup assertion. Only
+        # the normal case also uses that file as its readiness signal.
+        wait = bridge._wait_without_reaping
+        startup_budget = 5
+        ready_at = None
+
+        def wait_after_startup(
+            process: subprocess.Popen[bytes], timeout: int | float
+        ) -> bool:
+            nonlocal ready_at
+            deadline = time.monotonic() + startup_budget
+            while time.monotonic() < deadline:
+                if ready_file.exists() and ready_file.stat().st_size:
+                    ready_at = time.monotonic()
+                    break
+                time.sleep(0.01)
+            # Even a failed setup must reach the bridge's group cleanup.
+            return wait(process, timeout)
+
         with (
             self._environment(),
+            mock.patch.object(bridge, "_wait_without_reaping", wait_after_startup),
             self.assertRaisesRegex(bridge.BridgeError, "bounded deadline"),
         ):
             bridge._invoke_private(
@@ -323,7 +357,12 @@ class PrivateChezmoiBridgeTests(unittest.TestCase):
                 timeout=0.2,
             )
 
-        self.assertLess(time.monotonic() - started, 3)
+        if ready_at is None:
+            self.fail("fixture child did not signal readiness before startup timeout")
+        self.assertLess(time.monotonic() - ready_at, 3)
+
+    def _assert_timeout_child_gone(self) -> None:
+        child_pid_file = self.root / "child.pid"
         child_pid = int(child_pid_file.read_text(encoding="utf-8"))
         deadline = time.monotonic() + 1
         while True:

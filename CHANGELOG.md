@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026-12-28]
+
+### Fixed
+
+- The bridge timeout test waits for the child process to write its PID before starting the timeout. Slow startup no longer consumes the cleanup test’s deadline (#13).
+
 ## [2026-12-27]
 
 ### Added

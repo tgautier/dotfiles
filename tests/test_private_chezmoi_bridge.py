@@ -311,9 +311,28 @@ class PrivateChezmoiBridgeTests(unittest.TestCase):
             time.sleep(60)
             """,
         )
-        started = time.monotonic()
+        # Give the fixture its own startup budget. The real timeout still
+        # runs against a live child that has already installed SIG_IGN.
+        wait = bridge._wait_without_reaping
+        startup_budget = 5
+        ready_at = None
+
+        def wait_after_startup(
+            process: subprocess.Popen[bytes], timeout: int | float
+        ) -> bool:
+            nonlocal ready_at
+            deadline = time.monotonic() + startup_budget
+            while time.monotonic() < deadline:
+                if child_pid_file.exists() and child_pid_file.stat().st_size:
+                    ready_at = time.monotonic()
+                    break
+                time.sleep(0.01)
+            # Even a failed setup must reach the bridge's group cleanup.
+            return wait(process, timeout)
+
         with (
             self._environment(),
+            mock.patch.object(bridge, "_wait_without_reaping", wait_after_startup),
             self.assertRaisesRegex(bridge.BridgeError, "bounded deadline"),
         ):
             bridge._invoke_private(
@@ -323,7 +342,9 @@ class PrivateChezmoiBridgeTests(unittest.TestCase):
                 timeout=0.2,
             )
 
-        self.assertLess(time.monotonic() - started, 3)
+        if ready_at is None:
+            self.fail("fixture child did not publish its PID before startup timeout")
+        self.assertLess(time.monotonic() - ready_at, 3)
         child_pid = int(child_pid_file.read_text(encoding="utf-8"))
         deadline = time.monotonic() + 1
         while True:
